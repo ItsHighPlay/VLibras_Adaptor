@@ -129,6 +129,8 @@ def health_check() -> Dict[str, Any]:
 
 
 _SOURCE_FILES_MAP: Dict[str, Path] = {
+    "docs/GUIA_DO_USUARIO.md": BASE_DIR / "docs" / "GUIA_DO_USUARIO.md",
+    "docs/GUIA_DE_MODIFICACAO.md": BASE_DIR / "docs" / "GUIA_DE_MODIFICACAO.md",
     "vlibras_adaptor.py": BASE_DIR / "vlibras_adaptor.py",
     "util/libras_gloss.py": BASE_DIR / "util" / "libras_gloss.py",
     "util/subtitle_io.py": BASE_DIR / "util" / "subtitle_io.py",

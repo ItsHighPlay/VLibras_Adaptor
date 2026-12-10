@@ -1572,15 +1572,19 @@ namespace VLibrasAdaptorApp
                 string[] labels = new string[]
                 {
                     "1. Comandos Executados (FFmpeg / WebGL / VLC) na Configuração Atual",
-                    "2. Código C# Nativo do Aplicativo (desktop_app\\VLibrasAdaptor.cs)",
-                    "3. Código HTML5/JS do Gravador 3D VLibras (desktop_app\\studio_recorder.html)",
-                    "4. Código Python Compilador de Glosa 22.498 Sinais (util\\libras_gloss.py)",
-                    "5. Código Python Servidor & Whisper INT8 (vlibras_adaptor.py)",
-                    "6. Script Instalador Automático Windows (INSTALAR_E_USAR_WINDOWS.bat)"
+                    "2. Manual: Guia Fácil do Usuário (docs\\GUIA_DO_USUARIO.md)",
+                    "3. Manual: Guia Fácil de Modificação & API 3D (docs\\GUIA_DE_MODIFICACAO.md)",
+                    "4. Código C# Nativo do Aplicativo (desktop_app\\VLibrasAdaptor.cs)",
+                    "5. Código HTML5/JS do Gravador 3D VLibras (desktop_app\\studio_recorder.html)",
+                    "6. Código Python Compilador de Glosa 22.498 Sinais (util\\libras_gloss.py)",
+                    "7. Código Python Servidor & Whisper INT8 (vlibras_adaptor.py)",
+                    "8. Script Instalador Automático Windows (INSTALAR_E_USAR_WINDOWS.bat)"
                 };
                 string[] relPaths = new string[]
                 {
                     "",
+                    Path.Combine(_appRoot, "docs", "GUIA_DO_USUARIO.md"),
+                    Path.Combine(_appRoot, "docs", "GUIA_DE_MODIFICACAO.md"),
                     Path.Combine(_appRoot, "desktop_app", "VLibrasAdaptor.cs"),
                     _recorderHtmlPath,
                     Path.Combine(_appRoot, "util", "libras_gloss.py"),

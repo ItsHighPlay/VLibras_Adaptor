@@ -4,6 +4,11 @@
 
 Feito para funcionar em **qualquer computador (inclusive PCs fracos de 2–4 GB de RAM)** e para **qualquer pessoa usar sem precisar saber programação** — enquanto mantém **100% do código aberto e visível** dentro do próprio aplicativo através do botão **`</> Ver Código Usado`**.
 
+> ### Central de Documentação Fácil
+> - **[Guia Fácil do Usuário (Sem Programação & FAQ)](docs/GUIA_DO_USUARIO.md)** — passo a passo ilustrado para converter `.SRT` e vídeos, usar no VLC Media Player e aplicar fundo transparente (Chroma Key) no OBS/CapCut/Premiere.
+> - **[Guia Fácil de Modificação, Ponte 3D VLibras & API REST](docs/GUIA_DE_MODIFICACAO.md)** — receitas prontas para personalizar cores, ensinar novas gírias em Libras, recompilar o `.exe` em 1 segundo sem Visual Studio, ativar emoções faciais 3D e integrar via HTTP.
+> - **[Como Contribuir (`CONTRIBUTING.md`)](CONTRIBUTING.md)** — como testar suas melhorias rapidamente.
+
 ---
 
 ## Instalação Fácil para Qualquer Pessoa (Sem Programação!)
