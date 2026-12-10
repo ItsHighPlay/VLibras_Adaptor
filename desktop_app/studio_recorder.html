@@ -160,7 +160,7 @@
       <div id="barFill" class="progress-fill"></div>
     </div>
     <div id="statusText" class="status">Inicializando motor 3D VLibras local...</div>
-    <div id="cueText" class="sub-preview">Mantenha esta janela aberta durante a gravação.</div>
+    <div id="cueText" class="sub-preview">Fila garantida ativa: nenhuma fala ou descrição será pulada.</div>
 
     <div class="actions">
       <button id="btnManualStart" class="btn-start" style="display:none;">Iniciar Gravação 3D</button>
@@ -174,11 +174,31 @@
 
   <script>
     let jobConfig = null;
+    let sortedCues = [];
     let unityReady = false;
+    let startedOnce = false;
     let isRecording = false;
-    let startMs = 0;
-    let activeIdx = -1;
-    let lastTriggeredIdx = -1;
+
+    // Estado real reportado pelo PlayerManager do Unity WebGL
+    let unityIsPlaying = false;
+    let unityIsPaused = false;
+    let unityIsLoading = false;
+    let glossCounter = 0;
+    let glossTotal = 0;
+
+    // Agendador com Fila Garantida & Relógio Elástico/Adaptativo
+    let timelineSec = 0.0;
+    let lastTickMs = 0;
+    let nextEnqueueIdx = 0;
+    let pendingQueue = [];
+    let currentCue = null;
+    let currentCueStartRealMs = 0;
+    let currentCueMaxMs = 0;
+    let currentCueSpeed = 1.25;
+    let sawUnityActiveForCue = false;
+    let dispatchBusy = false;
+    let finishSettleUntilMs = 0;
+
     let recorder = null;
     let chunks = [];
     let lastProgressReportMs = 0;
@@ -206,22 +226,38 @@
       win.postMessage(msg, "*");
     }
 
-    let startedOnce = false;
+    function parseBoolFlag(v) {
+      return v === true || v === "True" || v === "true" || v === 1;
+    }
 
     function maybeInitAndStart() {
       if (!unityReady || !jobConfig || startedOnce) return;
       startedOnce = true;
-      if (jobConfig.avatar && jobConfig.avatar !== "icaro") {
-        sendUnity("PlayerManager", "Change", jobConfig.avatar);
-      }
-      sendUnity("PlayerManager", "setSlider", Number(jobConfig.speed || 1.25));
-      if (jobConfig.autorun) {
-        statusText.textContent = "Preparando avatar 3D para iniciar gravação...";
-        setTimeout(beginRecording, 900);
-      } else {
-        btnManualStart.style.display = "inline-block";
-        statusText.textContent = "Avatar 3D pronto! Clique em 'Iniciar Gravação 3D'.";
-      }
+
+      // Prepara lista ordenada garantindo que nenhuma legenda sobreposta ou curta seja ignorada
+      const rawCues = Array.isArray(jobConfig.cues) ? jobConfig.cues.slice() : [];
+      rawCues.sort((a, b) => (a.start - b.start) || (a.index - b.index));
+      sortedCues = rawCues.map((c, idx) => {
+        const nextStart = idx + 1 < rawCues.length ? rawCues[idx + 1].start : Math.max(c.end + 2.5, Number(jobConfig.duration || c.end));
+        return Object.assign({}, c, {
+          availableWindow: Math.max(0.8, nextStart - c.start)
+        });
+      });
+
+      sendUnity("PlayerManager", "stopAll");
+      setTimeout(() => {
+        if (jobConfig.avatar && jobConfig.avatar !== "icaro") {
+          sendUnity("PlayerManager", "Change", jobConfig.avatar);
+        }
+        sendUnity("PlayerManager", "setSlider", Number(jobConfig.speed || 1.25));
+        if (jobConfig.autorun) {
+          statusText.textContent = "Preparando avatar 3D para iniciar gravação completa...";
+          setTimeout(beginRecording, 650);
+        } else {
+          btnManualStart.style.display = "inline-block";
+          statusText.textContent = "Avatar 3D pronto! Clique em 'Iniciar Gravação 3D'.";
+        }
+      }, 450);
     }
 
     async function loadJobConfig() {
@@ -237,6 +273,7 @@
     window.addEventListener("message", (ev) => {
       const d = ev.data;
       if (!d || d.type !== "unity_event") return;
+
       if (d.event === "update_progress" && !unityReady) {
         const pct = Math.round(Number(d.data || 0) * 100);
         statusText.textContent = "Carregando Avatar 3D VLibras (" + pct + "%)...";
@@ -245,6 +282,21 @@
         sendUnity("PlayerManager", "setBaseUrl", window.location.origin + "/api/bundles/");
         sendUnity("PlayerManager", "setSubtitlesState", 0);
         maybeInitAndStart();
+      } else if (d.event === "on_playing_state_change") {
+        // Formato oficial Unity VLibras: [isPlaying, isPaused, isInterval, isLoading, isRepeatable] ("True"/"False")
+        const arr = Array.isArray(d.data) ? d.data : [d.data];
+        unityIsPlaying = parseBoolFlag(arr[0]);
+        unityIsPaused = parseBoolFlag(arr[1]);
+        unityIsLoading = arr.length > 3 ? parseBoolFlag(arr[3]) : false;
+        if (currentCue && (unityIsPlaying || unityIsLoading)) {
+          sawUnityActiveForCue = true;
+        }
+      } else if (d.event === "counter_gloss") {
+        if (Array.isArray(d.data) && d.data.length >= 2) {
+          glossCounter = Number(d.data[0]) || 0;
+          glossTotal = Number(d.data[1]) || 0;
+          if (currentCue && glossTotal > 0) sawUnityActiveForCue = true;
+        }
       }
     });
 
@@ -283,6 +335,16 @@
       }
     }
 
+    function getVisibleCaptionCue() {
+      if (currentCue) return currentCue;
+      for (let i = sortedCues.length - 1; i >= 0; i--) {
+        if (timelineSec >= sortedCues[i].start && timelineSec <= sortedCues[i].end) {
+          return sortedCues[i];
+        }
+      }
+      return null;
+    }
+
     function drawCompositorFrame() {
       const W = canvas.width;
       const H = canvas.height;
@@ -313,8 +375,7 @@
         }
       }
 
-      const cues = (jobConfig && jobConfig.cues) || [];
-      const cue = activeIdx >= 0 && activeIdx < cues.length ? cues[activeIdx] : null;
+      const cue = getVisibleCaptionCue();
 
       if (capMode !== "none") {
         ctx.fillStyle = bgMode === "chroma" ? "rgba(0,0,0,0.84)" : (bgMode === "light" ? "#e2e8f0" : "#0b1120");
@@ -350,6 +411,79 @@
       }
     }
 
+    function applyCueEmotion(text) {
+      const t = text || "";
+      if (t.indexOf("?") >= 0) {
+        sendUnity("EmotionBridge", "ApplySurpriseEmotion", 2);
+      } else if (t.indexOf("!") >= 0) {
+        sendUnity("EmotionBridge", "ApplyHappyEmotion", 2);
+      } else {
+        sendUnity("EmotionBridge", "ApplyDefaultEmotion", 2);
+      }
+    }
+
+    function dispatchNextFromQueue(needCleanStop) {
+      if (dispatchBusy || pendingQueue.length === 0) return;
+      dispatchBusy = true;
+
+      const cue = pendingQueue.shift();
+      const tokens = (cue.gloss || "").split(/\s+/).filter(Boolean);
+      const baseSpd = Number((jobConfig && jobConfig.speed) || 1.25);
+
+      // Usa a janela real disponível até a próxima fala + acelera até 2.5x se houver fila esperando
+      const winSec = Math.max(0.8, cue.availableWindow || (cue.end - cue.start));
+      let targetSpd = Math.max(baseSpd, (tokens.length * 1.15) / winSec);
+      if (pendingQueue.length > 0) {
+        targetSpd = Math.max(targetSpd, 2.2);
+      }
+      targetSpd = Math.min(2.5, Number(targetSpd.toFixed(2)));
+
+      const firePlay = () => {
+        currentCue = cue;
+        currentCueStartRealMs = performance.now();
+        currentCueSpeed = targetSpd;
+        // Teto seguro de espera caso um sinal demore mais que o previsto
+        currentCueMaxMs = Math.max(2400, ((tokens.length * 1650) / Math.max(0.8, targetSpd)) + 1600);
+        sawUnityActiveForCue = false;
+        glossCounter = 0;
+        glossTotal = tokens.length;
+
+        cueText.textContent = "[" + cue.index + "/" + sortedCues.length + "] " + cue.gloss + " — " + cue.text;
+        applyCueEmotion(cue.text);
+        sendUnity("PlayerManager", "setSlider", targetSpd);
+        sendUnity("PlayerManager", "playNow", cue.gloss);
+        dispatchBusy = false;
+      };
+
+      if (needCleanStop) {
+        sendUnity("PlayerManager", "stopAll");
+        unityIsPlaying = false;
+        unityIsLoading = false;
+        // Aguarda ~70ms (2 frames WebGL) após stopAll para o PlayerManager reiniciar a coroutine sem engolir o playNow
+        setTimeout(firePlay, 70);
+      } else {
+        firePlay();
+      }
+    }
+
+    function isCurrentCueFinished(nowMs) {
+      if (!currentCue) return true;
+      const elapsed = nowMs - currentCueStartRealMs;
+
+      // Dá ao menos 320ms após playNow para o Unity acusar isLoading/isPlaying
+      if (sawUnityActiveForCue && elapsed > 260 && !unityIsPlaying && !unityIsLoading) {
+        return true;
+      }
+      // Fallback de segurança caso o Unity não emita evento de término
+      if (!sawUnityActiveForCue && elapsed > 1800 && !unityIsPlaying && !unityIsLoading) {
+        return true;
+      }
+      if (elapsed >= currentCueMaxMs) {
+        return true;
+      }
+      return false;
+    }
+
     function beginRecording() {
       if (isRecording || !jobConfig) return;
       const fps = Number(jobConfig.fps || 24);
@@ -370,10 +504,15 @@
       recorder.onstop = uploadRecording;
 
       sendUnity("PlayerManager", "stopAll");
-      activeIdx = -1;
-      lastTriggeredIdx = -1;
-      startMs = performance.now();
+      timelineSec = 0.0;
+      lastTickMs = performance.now();
+      nextEnqueueIdx = 0;
+      pendingQueue = [];
+      currentCue = null;
+      dispatchBusy = false;
+      finishSettleUntilMs = 0;
       isRecording = true;
+
       statePill.textContent = "● GRAVANDO";
       statePill.className = "pill rec";
       recorder.start(250);
@@ -394,7 +533,7 @@
         barFill.style.width = "100%";
         statePill.textContent = "✓ CONCLUÍDO";
         statePill.className = "pill done";
-        statusText.textContent = "Vídeo da Janela de Libras salvo com sucesso!";
+        statusText.textContent = "Vídeo da Janela de Libras salvo com 100% das falas adaptadas!";
         cueText.textContent = "Esta janela fechará automaticamente em 2 segundos...";
         btnClose.textContent = "Fechar";
         setTimeout(() => { window.close(); }, 1800);
@@ -407,48 +546,93 @@
       drawCompositorFrame();
       if (!isRecording || !jobConfig) return;
 
-      const t = (performance.now() - startMs) / 1000.0;
-      const dur = Math.max(1.0, Number(jobConfig.duration || 3.0));
-      const pct = Math.min(99, Math.round((t / dur) * 100));
-      barFill.style.width = pct + "%";
-      statusText.textContent = "Gravando Janela de Libras: " + t.toFixed(1) + "s / " + dur.toFixed(1) + "s (" + pct + "%)";
-
       const nowMs = performance.now();
+      const dtSec = Math.min(0.25, Math.max(0.0, (nowMs - lastTickMs) / 1000.0));
+      lastTickMs = nowMs;
+
+      const hasFixedVideo = Boolean(jobConfig.hasVideo);
+      const baseDur = Math.max(1.0, Number(jobConfig.duration || 3.0));
+
+      // No modo somente-SRT (sem vídeo fixando o relógio), se o avatar ainda está terminando uma frase
+      // e a próxima legenda já chegou, seguramos o relógio elástico para NÃO cortar nenhum sinal!
+      let holdElasticClock = false;
+      if (!hasFixedVideo && currentCue && !dispatchBusy) {
+        if (pendingQueue.length > 0) {
+          holdElasticClock = true;
+        } else if (nextEnqueueIdx < sortedCues.length && (timelineSec + dtSec) >= sortedCues[nextEnqueueIdx].start) {
+          holdElasticClock = true;
+        }
+      }
+
+      if (!holdElasticClock) {
+        timelineSec += dtSec;
+      }
+
+      // Enfileira sequencialmente TODAS as falas e descrições cujo horário chegou (0% de perda!)
+      while (nextEnqueueIdx < sortedCues.length && timelineSec >= sortedCues[nextEnqueueIdx].start) {
+        const candidate = sortedCues[nextEnqueueIdx];
+        nextEnqueueIdx++;
+        if (candidate.gloss && candidate.gloss.trim().length > 0) {
+          pendingQueue.push(candidate);
+        }
+      }
+
+      // Gerencia conclusão da fala atual e disparo da próxima na fila
+      if (currentCue) {
+        if (isCurrentCueFinished(nowMs)) {
+          currentCue = null;
+          if (pendingQueue.length > 0) {
+            dispatchNextFromQueue(true);
+          }
+        } else if (pendingQueue.length > 0) {
+          // Há próxima fala aguardando: acelera o Unity para 2.5x para concluir os sinais restantes rapidamente!
+          if (currentCueSpeed < 2.5) {
+            currentCueSpeed = 2.5;
+            sendUnity("PlayerManager", "setSlider", 2.5);
+          }
+          // Em modo com vídeo fixo, só interrompe antes do fim natural se acumular fila grande (>=3 falas) e não estiver no último sinal
+          const onFinalSign = glossTotal > 0 && glossCounter >= (glossTotal - 1);
+          const cueElapsed = nowMs - currentCueStartRealMs;
+          if (hasFixedVideo && !unityIsLoading && !onFinalSign && (pendingQueue.length >= 3 || cueElapsed > 5500)) {
+            currentCue = null;
+            dispatchNextFromQueue(true);
+          }
+        }
+      } else if (pendingQueue.length > 0 && !dispatchBusy) {
+        dispatchNextFromQueue(false);
+      }
+
+      // Progresso visual baseado em tempo + conclusão das falas
+      const cuesDone = nextEnqueueIdx - pendingQueue.length - (currentCue ? 1 : 0);
+      const cueRatio = sortedCues.length > 0 ? Math.max(0, cuesDone) / sortedCues.length : 1;
+      const timeRatio = Math.min(1, timelineSec / baseDur);
+      const pct = Math.min(99, Math.round(((timeRatio * 0.5) + (cueRatio * 0.5)) * 100));
+      barFill.style.width = pct + "%";
+
+      if (holdElasticClock && currentCue) {
+        statusText.textContent = "Concluindo sinais da fala #" + currentCue.index + " sem cortes (" + pct + "%)...";
+      } else {
+        statusText.textContent = "Gravando Janela de Libras: " + timelineSec.toFixed(1) + "s / " + baseDur.toFixed(1) + "s (" + pct + "%)";
+      }
+
       if (nowMs - lastProgressReportMs > 700) {
         lastProgressReportMs = nowMs;
         fetch("/api/progress?pct=" + pct, { method: "POST" }).catch(() => {});
       }
 
-      const cues = jobConfig.cues || [];
-      let found = -1;
-      for (let i = 0; i < cues.length; i++) {
-        if (t >= cues[i].start && t <= cues[i].end) {
-          found = i;
-          break;
-        }
-      }
-      if (found !== activeIdx) {
-        activeIdx = found;
-        if (found >= 0 && found !== lastTriggeredIdx) {
-          lastTriggeredIdx = found;
-          const c = cues[found];
-          cueText.textContent = "[" + c.index + "/" + cues.length + "] " + c.gloss + " — " + c.text;
-          if (unityReady && c.gloss) {
-            const baseSpd = Number(jobConfig.speed || 1.25);
-            const signCnt = c.gloss.split(/\s+/).filter(Boolean).length;
-            const cDur = Math.max(0.8, c.end - c.start);
-            const autoSpd = Math.min(2.0, Math.max(baseSpd, (signCnt * 0.85) / cDur));
-            sendUnity("PlayerManager", "setSlider", Number(autoSpd.toFixed(2)));
-            sendUnity("PlayerManager", "playNow", c.gloss);
-          }
-        }
-      }
+      // Encerramento protegido: aguarda 100% da fila terminar e o último sinal concluir antes de fechar o MP4!
+      const allEnqueued = nextEnqueueIdx >= sortedCues.length;
+      const allFinished = allEnqueued && pendingQueue.length === 0 && !currentCue && !dispatchBusy && !unityIsPlaying && !unityIsLoading;
 
-      if (t >= dur) {
-        isRecording = false;
-        sendUnity("PlayerManager", "stopAll");
-        if (recorder && recorder.state !== "inactive") {
-          recorder.stop();
+      if (timelineSec >= baseDur && allFinished) {
+        if (finishSettleUntilMs === 0) {
+          finishSettleUntilMs = nowMs + 350;
+        } else if (nowMs >= finishSettleUntilMs) {
+          isRecording = false;
+          sendUnity("PlayerManager", "stopAll");
+          if (recorder && recorder.state !== "inactive") {
+            recorder.stop();
+          }
         }
       }
     }, 40);

@@ -40,11 +40,32 @@ namespace VLibrasAdaptorApp
         private readonly HashSet<string> _exactSigns = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _asciiSigns = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly HashSet<string> _stopwords;
+        private readonly HashSet<string> _enclitics;
+        private readonly Dictionary<string, string> _encliticMeaning;
         private readonly Dictionary<string, string> _irregular;
-        private static readonly Regex TokenRegex = new Regex(@"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*", RegexOptions.Compiled);
+        private readonly Dictionary<string, string> _shortFallback;
+        private static readonly Regex TokenRegex = new Regex(@"[A-Za-zÀ-ÖØ-öø-ÿ0-9_]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*", RegexOptions.Compiled);
+
+        private static readonly Regex[][] PhraseRewrites = new Regex[][] { };
+        private static readonly string[][] PhrasePatterns = new string[][]
+        {
+            new string[] { @"\bo\s+que\s+foi\b", "O_QUE ACONTECER" },
+            new string[] { @"\bao\s+fundo\b", "ATRÁS" },
+            new string[] { @"\bno\s+fundo\b", "ATRÁS" },
+            new string[] { @"\ba\s+gente\b", "NÓS" },
+            new string[] { @"\bsei\s+l[aá]\b", "NÃO SABER" },
+            new string[] { @"\bcom\s+certeza\b", "CERTEZA" },
+            new string[] { @"\bde\s+repente\b", "RÁPIDO SURPRESA" },
+            new string[] { @"\bem\s+sil[êe]ncio\b", "SILÊNCIO" },
+            new string[] { @"\bvoz\s+baixa\b", "VOZ BAIXO" }
+        };
 
         private static readonly string[][] VerbSuffixes = new string[][]
         {
+            new string[] { "ÁVAMOS", "AR" },
+            new string[] { "ARÍAMOS", "AR" },
+            new string[] { "ERÍAMOS", "ER" },
+            new string[] { "IRÍAMOS", "IR" },
             new string[] { "ANDO", "AR" },
             new string[] { "ENDO", "ER" },
             new string[] { "INDO", "IR" },
@@ -58,10 +79,17 @@ namespace VLibrasAdaptorApp
             new string[] { "ERIA", "ER" },
             new string[] { "IRIA", "IR" },
             new string[] { "AVAM", "AR" },
-            new string[] { "AMOS", "AR" },
-            new string[] { "EMOS", "ER" },
+            new string[] { "ASSE", "AR" },
+            new string[] { "ESSE", "ER" },
+            new string[] { "ISSE", "IR" },
+            new string[] { "AMOS", "AR", "ER", "IR" },
+            new string[] { "EMOS", "ER", "AR" },
             new string[] { "IMOS", "IR" },
             new string[] { "AVA", "AR" },
+            new string[] { "IAM", "ER", "IR" },
+            new string[] { "ARÁ", "AR" },
+            new string[] { "ERÁ", "ER" },
+            new string[] { "IRÁ", "IR" },
             new string[] { "ADO", "AR" },
             new string[] { "ADA", "AR" },
             new string[] { "IDO", "ER", "IR" },
@@ -71,8 +99,8 @@ namespace VLibrasAdaptorApp
             new string[] { "EU", "ER" },
             new string[] { "IU", "IR" },
             new string[] { "IA", "ER", "IR" },
-            new string[] { "AM", "AR" },
-            new string[] { "EM", "ER", "IR" }
+            new string[] { "AM", "AR", "ER", "IR" },
+            new string[] { "EM", "ER", "IR", "AR" }
         };
 
         public int SignCount { get { return _exactSigns.Count; } }
@@ -83,36 +111,87 @@ namespace VLibrasAdaptorApp
             {
                 "O","A","OS","AS","UM","UMA","UNS","UMAS",
                 "DE","DO","DA","DOS","DAS","DUM","DUMA",
-                "EM","NO","NA","NOS","NAS","NUM","NUMA",
+                "EM","NO","NA","NUM","NUMA",
                 "AO","AOS","À","ÀS","PELO","PELA","PELOS","PELAS",
-                "É","SÃO","SOU","SOMOS","ERA","ERAM","FOI","FORAM","SEJA","SER",
-                "ESTÁ","ESTÃO","ESTOU","ESTAMOS","ESTAVA","ESTAVAM","ESTEVE",
-                "QUE","SE","ME","TE","LHE","LHES","VOS"
+                "E","QUE","SE","LHE","LHES",
+                "É","SÃO","SOU","SOMOS","ESTÁ","ESTÃO","ESTOU","ESTAMOS"
             }, StringComparer.Ordinal);
+
+            _enclitics = new HashSet<string>(new string[]
+            {
+                "SE","ME","TE","NOS","VOS","LHE","LHES",
+                "O","A","OS","AS","LO","LA","LOS","LAS","NO","NA","NAS"
+            }, StringComparer.Ordinal);
+
+            _encliticMeaning = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                {"ME","EU"},{"TE","VOCÊ"},{"NOS","NÓS"},{"LHE","ELE"},{"LHES","ELES"}
+            };
+
+            _shortFallback = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                {"É","SIM"},{"E","SIM"},{"SOU","EU"},{"SOMOS","NÓS"},{"SÃO","SIM"},
+                {"ESTÁ","ESTAR"},{"ESTOU","ESTAR"},{"ESTAMOS","ESTAR"},{"ESTÃO","ESTAR"},{"QUE","O_QUE"}
+            };
 
             _irregular = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 {"VC","VOCÊ"},{"VCS","VOCÊ"},{"VOCES","VOCÊ"},{"VOCÊS","VOCÊ"},
-                {"TB","TAMBÉM"},{"TBM","TAMBÉM"},{"PQ","PORQUE"},{"NAO","NÃO"},
-                {"OBG","OBRIGADO"},{"OBRIGADA","OBRIGADO"},{"BEM-VINDA","BEM-VINDO"},
+                {"TB","TAMBÉM"},{"TBM","TAMBÉM"},{"PQ","PORQUE"},{"QDO","QUANDO"},{"NAO","NÃO"},
+                {"PFV","POR_FAVOR"},{"BLZ","TUDO_BEM"},{"OBG","OBRIGADO"},{"OBRIGADA","OBRIGADO"},
+                {"BEM-VINDA","BEM_VINDO"},{"BEM-VINDO","BEM_VINDO"},{"BEMVINDO","BEM_VINDO"},{"BEMVINDA","BEM_VINDO"},
+                {"ME","EU"},{"MIM","EU"},{"COMIGO","EU"},
+                {"TE","VOCÊ"},{"TI","VOCÊ"},{"CONTIGO","VOCÊ"},
+                {"NOS","NÓS"},{"CONOSCO","NÓS"},
                 {"MINHA","MEU"},{"MEUS","MEU"},{"MINHAS","MEU"},
                 {"SUA","SEU"},{"SEUS","SEU"},{"SUAS","SEU"},
+                {"TUA","TEU"},{"TEUS","TEU"},{"TUAS","TEU"},
                 {"NOSSA","NOSSO"},{"NOSSOS","NOSSO"},{"NOSSAS","NOSSO"},
-                {"ESTA","ESSE"},{"ESTE","ESSE"},{"ISTO","ISSO"},{"ESSA","ESSE"},
-                {"TEM","TER"},{"TENHO","TER"},{"TEMOS","TER"},{"TÊM","TER"},{"TINHA","TER"},{"TEVE","TER"},{"HÁ","TER"},
-                {"VOU","IR"},{"VAI","IR"},{"VAMOS","IR"},{"VÃO","IR"},{"FUI","IR"},{"FOMOS","IR"},
-                {"VENHO","VIR"},{"VEM","VIR"},{"VEIO","VIR"},{"VIERAM","VIR"},
-                {"FAÇO","FAZER"},{"FAZ","FAZER"},{"FAZEM","FAZER"},{"FEZ","FAZER"},{"FAZENDO","FAZER"},
-                {"DIGO","DIZER"},{"DIZ","DIZER"},{"DISSE","DIZER"},
-                {"POSSO","PODER"},{"PODE","PODER"},{"PODEM","PODER"},{"PODIA","PODER"},
-                {"QUERO","QUERER"},{"QUER","QUERER"},{"QUEREM","QUERER"},{"QUIS","QUERER"},
-                {"SEI","SABER"},{"SABE","SABER"},{"SABEM","SABER"},
-                {"VEJO","VER"},{"VÊ","VER"},{"VI","VER"},{"VIU","VER"},{"VIRAM","VER"},{"VENDO","VER"},
-                {"DOU","DAR"},{"DÁ","DAR"},{"DEU","DAR"},{"DERAM","DAR"},
+                {"ESTA","ESSE"},{"ESTE","ESSE"},{"ISTO","ISSO"},{"ESSA","ESSE"},{"ESSES","ESSE"},{"ESSAS","ESSE"},
+                {"AQUELA","AQUELE"},{"AQUELES","AQUELE"},{"AQUELAS","AQUELE"},{"AQUILO","AQUELE"},
+                {"FOI","IR"},{"FORAM","IR"},{"FUI","IR"},{"FOMOS","IR"},
+                {"ERA","PASSADO"},{"ERAM","PASSADO"},{"ESTAVA","ESTAR"},{"ESTAVAM","ESTAR"},{"ESTEVE","ESTAR"},
+                {"SEJA","SER"},{"SEJAM","SER"},{"ESTEJA","ESTAR"},{"ESTEJAM","ESTAR"},
+                {"TEM","TER"},{"TENHO","TER"},{"TEMOS","TER"},{"TÊM","TER"},{"TINHA","TER"},{"TINHAM","TER"},
+                {"TEVE","TER"},{"TIVERAM","TER"},{"TENHA","TER"},{"TENHAM","TER"},{"HÁ","TER"},{"HAVIA","TER"},{"HOUVE","TER"},
+                {"VOU","IR"},{"VAI","IR"},{"VAMOS","IR"},{"VÃO","IR"},{"VÁ","IR"},{"IA","IR"},{"IAM","IR"},
+                {"VENHO","VIR"},{"VEM","VIR"},{"VÊM","VIR"},{"VEIO","VIR"},{"VIERAM","VIR"},{"VENHA","VIR"},{"VENHAM","VIR"},
+                {"FAÇO","FAZER"},{"FAZ","FAZER"},{"FAZEM","FAZER"},{"FEZ","FAZER"},{"FIZ","FAZER"},
+                {"FIZERAM","FAZER"},{"FAZENDO","FAZER"},{"FEITO","FAZER"},{"FAÇA","FAZER"},{"FAÇAM","FAZER"},
+                {"DIGO","DIZER"},{"DIZ","DIZER"},{"DIZEM","DIZER"},{"DISSE","DIZER"},{"DISSERAM","DIZER"},{"DITO","DIZER"},{"DIGA","DIZER"},{"DIGAM","DIZER"},
+                {"TRAGO","TRAZER"},{"TRAZ","TRAZER"},{"TROUXE","TRAZER"},{"TROUXERAM","TRAZER"},{"TRAGA","TRAZER"},
+                {"POSSO","PODER"},{"PODE","PODER"},{"PODEM","PODER"},{"PODIA","PODER"},{"PÔDE","PODER"},{"PUDERAM","PODER"},{"POSSA","PODER"},
+                {"QUERO","QUERER"},{"QUER","QUERER"},{"QUEREM","QUERER"},{"QUIS","QUERER"},{"QUERIA","QUERER"},{"QUEIRA","QUERER"},
+                {"SEI","SABER"},{"SABE","SABER"},{"SABEM","SABER"},{"SABIA","SABER"},{"SOUBE","SABER"},{"SAIBA","SABER"},
+                {"VEJO","VER"},{"VÊ","VER"},{"VEEM","VER"},{"VI","VER"},{"VIU","VER"},{"VIRAM","VER"},{"VISTO","VER"},{"VENDO","VER"},{"VEJA","VER"},{"VEJAM","VER"},
+                {"OUÇO","OUVIR"},{"OUVE","OUVIR"},{"OUVEM","OUVIR"},{"OUVI","OUVIR"},{"OUVIU","OUVIR"},{"OUVIRAM","OUVIR"},{"OUÇA","OUVIR"},{"OUÇAM","OUVIR"},
+                {"PEÇO","PEDIR"},{"PEDE","PEDIR"},{"PEDIU","PEDIR"},{"PEDIRAM","PEDIR"},{"PEÇA","PEDIR"},
+                {"SINTO","SENTIR"},{"SENTE","SENTIR"},{"SENTIU","SENTIR"},{"SINTA","SENTIR"},
+                {"DOU","DAR"},{"DÁ","DAR"},{"DÃO","DAR"},{"DEI","DAR"},{"DEU","DAR"},{"DERAM","DAR"},{"DÊ","DAR"},
+                {"PONHO","COLOCAR"},{"PÕE","COLOCAR"},{"PÔS","COLOCAR"},{"PUSERAM","COLOCAR"},{"PONHA","COLOCAR"},
+                {"SAIO","SAIR"},{"SAI","SAIR"},{"SAIU","SAIR"},{"SAÍRAM","SAIR"},{"SAIA","SAIR"},
+                {"CAIO","CAIR"},{"CAI","CAIR"},{"CAIU","CAIR"},{"CAÍRAM","CAIR"},{"CAIA","CAIR"},
                 {"PRECISO","PRECISAR"},{"PRECISA","PRECISAR"},{"PRECISAM","PRECISAR"},
-                {"CONSIGO","CONSEGUIR"},{"CONSEGUE","CONSEGUIR"},{"CONSEGUIU","CONSEGUIR"},
-                {"FICO","FICAR"},{"FICA","FICAR"},{"FICOU","FICAR"},
-                {"FALO","FALAR"},{"FALA","FALAR"},{"FALOU","FALAR"},{"FALANDO","FALAR"}
+                {"CONSIGO","CONSEGUIR"},{"CONSEGUE","CONSEGUIR"},{"CONSEGUEM","CONSEGUIR"},{"CONSEGUIU","CONSEGUIR"},
+                {"SIGO","SEGUIR"},{"SEGUE","SEGUIR"},{"SEGUIU","SEGUIR"},{"SIGA","SEGUIR"},
+                {"DURMO","DORMIR"},{"DORME","DORMIR"},{"DORMIU","DORMIR"},
+                {"FICO","FICAR"},{"FICA","FICAR"},{"FICOU","FICAR"},{"FICARAM","FICAR"},{"FIQUE","FICAR"},
+                {"FALO","FALAR"},{"FALA","FALAR"},{"FALOU","FALAR"},{"FALANDO","FALAR"},{"FALE","FALAR"},
+                {"TENSO","TENSÃO"},{"TENSA","TENSÃO"},{"TENSOS","TENSÃO"},{"TENSAS","TENSÃO"},
+                {"FUNDO","ATRÁS"},{"LEVE","SUAVE"},{"LEVEMENTE","SUAVE"},{"SUAVEMENTE","SUAVE"},
+                {"DEVAGARINHO","DEVAGAR"},{"RAPIDINHO","RÁPIDO"},{"POUQUINHO","POUCO"},{"PERTINHO","PERTO"},
+                {"SOZINHA","SOZINHO"},{"CRIANCINHA","CRIANÇA"},{"CRIANÇAS","CRIANÇA"},
+                {"RISOS","RIR"},{"RISADA","RIR"},{"RISADAS","RIR"},{"RINDO","RIR"},{"GARGALHADA","RIR"},{"GARGALHADAS","RIR"},
+                {"APLAUSOS","APLAUSO"},{"APLAUDINDO","APLAUDIR"},
+                {"CHORANDO","CHORAR"},{"CHORO","CHORAR"},{"SOLUÇOS","CHORAR"},
+                {"GRITANDO","GRITAR"},{"GRITO","GRITAR"},{"GRITOS","GRITAR"},{"BERRO","GRITAR"},
+                {"SUSPIRO","SUSPIRAR"},{"SUSPIROS","SUSPIRAR"},{"SUSPIRANDO","SUSPIRAR"},
+                {"SUSSURRO","VOZ"},{"SUSSURROS","VOZ"},{"SUSSURRANDO","VOZ"},{"MURMÚRIO","VOZ"},
+                {"PASSOS","PASSO"},{"BATIDA","BATER"},{"BATIDAS","BATER"},{"BATENDO","BATER"},
+                {"ABRINDO","ABRIR"},{"FECHANDO","FECHAR"},{"TOCANDO","TOCAR"},
+                {"BARULHOS","BARULHO"},{"RUÍDO","BARULHO"},{"RUÍDOS","BARULHO"},
+                {"EXPLOSÕES","EXPLOSÃO"},{"TIROS","TIRO"},{"TROVÕES","TROVÃO"},
+                {"PLATÉIA","PÚBLICO"},{"PLATEIA","PÚBLICO"}
             };
 
             LoadSigns(signsFilePath);
@@ -170,18 +249,114 @@ namespace VLibrasAdaptorApp
             return null;
         }
 
+        private string TryVerbStems(string stem, string[] endings, int startIndex)
+        {
+            for (int k = startIndex; k < endings.Length; k++)
+            {
+                string end = endings[k];
+                List<string> stems = new List<string>(3);
+                stems.Add(stem);
+                if (end == "AR")
+                {
+                    if (stem.EndsWith("QU", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 2) + "C");
+                    else if (stem.EndsWith("GU", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 2) + "G");
+                    else if (stem.EndsWith("Ç", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 1) + "C");
+                    else if (stem.EndsWith("C", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 1) + "Ç");
+                }
+                else if (end == "ER" || end == "IR")
+                {
+                    if (stem.EndsWith("C", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 1) + "Ç");
+                    else if (stem.EndsWith("J", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 1) + "G");
+                    else if (stem.EndsWith("G", StringComparison.Ordinal)) stems.Add(stem + "U");
+                    else if (stem.EndsWith("GU", StringComparison.Ordinal)) stems.Add(stem.Substring(0, stem.Length - 1));
+                }
+                for (int s = 0; s < stems.Count; s++)
+                {
+                    if (stems[s].Length >= 2)
+                    {
+                        string hit = ResolveSign(stems[s] + end);
+                        if (hit != null) return hit;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private string TryDiminutiveOrSuperlative(string up)
+        {
+            string asc = StripAccents(up);
+            string[] sups = new string[] { "ISSIMOS", "ISSIMAS", "ISSIMO", "ISSIMA" };
+            for (int i = 0; i < sups.Length; i++)
+            {
+                if (asc.EndsWith(sups[i], StringComparison.Ordinal) && up.Length > sups[i].Length + 2)
+                {
+                    string b = up.Substring(0, up.Length - sups[i].Length);
+                    string h = ResolveSign(b + "O") ?? ResolveSign(b + "A") ?? ResolveSign(b + "E") ?? ResolveSign(b);
+                    if (h != null) return h;
+                }
+            }
+
+            string[] zims = new string[] { "ZINHOS", "ZINHAS", "ZINHO", "ZINHA" };
+            for (int i = 0; i < zims.Length; i++)
+            {
+                if (up.EndsWith(zims[i], StringComparison.Ordinal) && up.Length > zims[i].Length + 2)
+                {
+                    string b = up.Substring(0, up.Length - zims[i].Length);
+                    string h = ResolveSign(b);
+                    if (h != null) return h;
+                }
+            }
+
+            string[] dims = new string[] { "INHOS", "INHAS", "INHO", "INHA" };
+            for (int i = 0; i < dims.Length; i++)
+            {
+                if (up.EndsWith(dims[i], StringComparison.Ordinal) && up.Length > dims[i].Length + 2)
+                {
+                    string st = up.Substring(0, up.Length - dims[i].Length);
+                    List<string> cands = new List<string>(7);
+                    cands.Add(st + "O");
+                    cands.Add(st + "A");
+                    cands.Add(st + "E");
+                    cands.Add(st);
+                    if (st.EndsWith("QU", StringComparison.Ordinal))
+                    {
+                        cands.Add(st.Substring(0, st.Length - 2) + "CO");
+                        cands.Add(st.Substring(0, st.Length - 2) + "CA");
+                        cands.Add(st + "E");
+                    }
+                    else if (st.EndsWith("GU", StringComparison.Ordinal))
+                    {
+                        cands.Add(st.Substring(0, st.Length - 2) + "GO");
+                        cands.Add(st.Substring(0, st.Length - 2) + "GA");
+                    }
+                    else if (st.EndsWith("C", StringComparison.Ordinal))
+                    {
+                        cands.Add(st.Substring(0, st.Length - 1) + "ÇO");
+                        cands.Add(st.Substring(0, st.Length - 1) + "ÇA");
+                    }
+                    for (int c = 0; c < cands.Count; c++)
+                    {
+                        string h = ResolveSign(cands[c]);
+                        if (h != null) return h;
+                    }
+                }
+            }
+            return null;
+        }
+
         private string StemAndMatch(string word)
         {
             string up = word.ToUpperInvariant();
-            string hit = ResolveSign(up);
-            if (hit != null) return hit;
 
             string irr;
             if (_irregular.TryGetValue(up, out irr) || _irregular.TryGetValue(StripAccents(up), out irr))
             {
-                hit = ResolveSign(irr);
-                if (hit != null) return hit;
+                string irrHit = ResolveSign(irr);
+                if (irrHit != null) return irrHit;
             }
+
+            string hit = ResolveSign(up);
+            if (hit != null) return hit;
 
             if (up.IndexOf('-') >= 0)
             {
@@ -190,6 +365,9 @@ namespace VLibrasAdaptorApp
                 hit = ResolveSign(up.Replace("-", ""));
                 if (hit != null) return hit;
             }
+
+            hit = TryDiminutiveOrSuperlative(up);
+            if (hit != null) return hit;
 
             if (up.EndsWith("MENTE", StringComparison.Ordinal) && up.Length > 7)
             {
@@ -204,13 +382,17 @@ namespace VLibrasAdaptorApp
             }
 
             List<string> cands = new List<string>();
-            if ((up.EndsWith("ÕES", StringComparison.Ordinal) || up.EndsWith("OES", StringComparison.Ordinal)) && up.Length > 4)
+            if ((up.EndsWith("ÕES", StringComparison.Ordinal) || up.EndsWith("ÃES", StringComparison.Ordinal) || up.EndsWith("OES", StringComparison.Ordinal)) && up.Length > 4)
                 cands.Add(up.Substring(0, up.Length - 3) + "ÃO");
             if (up.EndsWith("AIS", StringComparison.Ordinal) && up.Length > 4)
                 cands.Add(up.Substring(0, up.Length - 3) + "AL");
+            if ((up.EndsWith("ÉIS", StringComparison.Ordinal) || up.EndsWith("EIS", StringComparison.Ordinal)) && up.Length > 4)
+                cands.Add(up.Substring(0, up.Length - 3) + "EL");
+            if (up.EndsWith("IS", StringComparison.Ordinal) && up.Length > 4)
+                cands.Add(up.Substring(0, up.Length - 2) + "IL");
             if (up.EndsWith("NS", StringComparison.Ordinal) && up.Length > 3)
                 cands.Add(up.Substring(0, up.Length - 2) + "M");
-            if ((up.EndsWith("RES", StringComparison.Ordinal) || up.EndsWith("ZES", StringComparison.Ordinal)) && up.Length > 4)
+            if ((up.EndsWith("RES", StringComparison.Ordinal) || up.EndsWith("ZES", StringComparison.Ordinal) || up.EndsWith("SES", StringComparison.Ordinal)) && up.Length > 4)
                 cands.Add(up.Substring(0, up.Length - 2));
             if (up.EndsWith("S", StringComparison.Ordinal) && up.Length > 2)
             {
@@ -224,7 +406,7 @@ namespace VLibrasAdaptorApp
 
             for (int i = 0; i < cands.Count; i++)
             {
-                hit = ResolveSign(cands[i]);
+                hit = ResolveSign(cands[i]) ?? TryDiminutiveOrSuperlative(cands[i]);
                 if (hit != null) return hit;
             }
 
@@ -236,52 +418,107 @@ namespace VLibrasAdaptorApp
                 if ((up.EndsWith(suf, StringComparison.Ordinal) || asc.EndsWith(sufAsc, StringComparison.Ordinal)) && up.Length > suf.Length + 1)
                 {
                     string stem = up.Substring(0, up.Length - suf.Length);
-                    for (int k = 1; k < VerbSuffixes[i].Length; k++)
-                    {
-                        string end = VerbSuffixes[i][k];
-                        hit = ResolveSign(stem + end);
-                        if (hit != null) return hit;
-                    }
+                    hit = TryVerbStems(stem, VerbSuffixes[i], 1);
+                    if (hit != null) return hit;
                 }
             }
 
             if (up.Length >= 4)
             {
                 char last = up[up.Length - 1];
-                string stem = up.Substring(0, up.Length - 1);
-                if (last == 'A')
+                if (last == 'A' || last == 'E' || last == 'O')
                 {
-                    hit = ResolveSign(stem + "AR");
-                    if (hit != null) return hit;
-                }
-                else if (last == 'E')
-                {
-                    hit = ResolveSign(stem + "ER") ?? ResolveSign(stem + "IR");
-                    if (hit != null) return hit;
-                }
-                else if (last == 'O')
-                {
-                    hit = ResolveSign(stem + "AR") ?? ResolveSign(stem + "ER") ?? ResolveSign(stem + "IR");
+                    string stem = up.Substring(0, up.Length - 1);
+                    string[] ends = last == 'E' ? new string[] { "ER", "IR", "AR" } : new string[] { "AR", "ER", "IR" };
+                    hit = TryVerbStems(stem, ends, 0);
                     if (hit != null) return hit;
                 }
             }
             return null;
         }
 
+        private List<string> TrySplitEnclitic(string tok)
+        {
+            int dash = tok.IndexOf('-');
+            if (dash <= 0 || dash != tok.LastIndexOf('-')) return null;
+            string verbPart = tok.Substring(0, dash);
+            string clitic = tok.Substring(dash + 1);
+            string cliticAsc = StripAccents(clitic);
+            if (!_enclitics.Contains(clitic) && !_enclitics.Contains(cliticAsc))
+                return null;
+
+            List<string> vCands = new List<string>(2);
+            if (cliticAsc == "LO" || cliticAsc == "LA" || cliticAsc == "LOS" || cliticAsc == "LAS")
+            {
+                string vAsc = StripAccents(verbPart);
+                if (vAsc.EndsWith("A", StringComparison.Ordinal)) vCands.Add(verbPart.Substring(0, verbPart.Length - 1) + "AR");
+                else if (vAsc.EndsWith("E", StringComparison.Ordinal)) vCands.Add(verbPart.Substring(0, verbPart.Length - 1) + "ER");
+                else if (vAsc.EndsWith("I", StringComparison.Ordinal)) vCands.Add(verbPart.Substring(0, verbPart.Length - 1) + "IR");
+                else if (vAsc.EndsWith("O", StringComparison.Ordinal)) vCands.Add("COLOCAR");
+            }
+            vCands.Add(verbPart);
+
+            string resolvedVerb = null;
+            for (int i = 0; i < vCands.Count; i++)
+            {
+                resolvedVerb = StemAndMatch(vCands[i]);
+                if (resolvedVerb != null) break;
+            }
+            if (resolvedVerb == null) return null;
+
+            List<string> res = new List<string>(2);
+            res.Add(resolvedVerb);
+            string pron;
+            if (_encliticMeaning.TryGetValue(clitic, out pron) || _encliticMeaning.TryGetValue(cliticAsc, out pron))
+            {
+                string pHit = ResolveSign(pron);
+                if (pHit != null) res.Add(pHit);
+            }
+            return res;
+        }
+
         public string Translate(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return "";
-            MatchCollection mc = TokenRegex.Matches(text);
-            if (mc.Count == 0) return "";
+            bool hasMusic = text.IndexOf('♪') >= 0 || text.IndexOf('♫') >= 0;
+            string pre = text.Replace('♪', ' ').Replace('♫', ' ');
+            for (int p = 0; p < PhrasePatterns.Length; p++)
+            {
+                pre = Regex.Replace(pre, PhrasePatterns[p][0], PhrasePatterns[p][1], RegexOptions.IgnoreCase);
+            }
+
+            MatchCollection mc = TokenRegex.Matches(pre);
+            if (mc.Count == 0)
+            {
+                if (hasMusic) return ResolveSign("MÚSICA") ?? "MÚSICA";
+                return "";
+            }
 
             List<string> toks = new List<string>(mc.Count);
             for (int i = 0; i < mc.Count; i++)
                 toks.Add(mc[i].Value.ToUpperInvariant());
 
             List<string> outTokens = new List<string>();
+            if (hasMusic && !toks.Contains("MÚSICA") && !toks.Contains("MUSICA"))
+            {
+                string mHit = ResolveSign("MÚSICA");
+                if (mHit != null) outTokens.Add(mHit);
+            }
+
             int idx = 0;
             while (idx < toks.Count)
             {
+                if (toks[idx].IndexOf('_') >= 0)
+                {
+                    string preHit = ResolveSign(toks[idx]);
+                    if (preHit != null)
+                    {
+                        outTokens.Add(preHit);
+                        idx++;
+                        continue;
+                    }
+                }
+
                 string compound = null;
                 int span = 1;
                 int maxW = Math.Min(4, toks.Count - idx);
@@ -322,6 +559,13 @@ namespace VLibrasAdaptorApp
                     continue;
                 }
 
+                List<string> encRes = TrySplitEnclitic(tok);
+                if (encRes != null)
+                {
+                    outTokens.AddRange(encRes);
+                    continue;
+                }
+
                 if (_stopwords.Contains(tok) || _stopwords.Contains(StripAccents(tok)))
                     continue;
 
@@ -332,7 +576,46 @@ namespace VLibrasAdaptorApp
                 }
                 else
                 {
+                    if (tok.IndexOf('-') > 0)
+                    {
+                        string[] subP = tok.Split(new char[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                        List<string> subResolved = new List<string>();
+                        bool allOk = subP.Length > 0;
+                        for (int sp = 0; sp < subP.Length; sp++)
+                        {
+                            string sh = StemAndMatch(subP[sp]);
+                            if (sh == null) { allOk = false; break; }
+                            subResolved.Add(sh);
+                        }
+                        if (allOk)
+                        {
+                            outTokens.AddRange(subResolved);
+                            continue;
+                        }
+                    }
                     string clean = StripAccents(tok);
+                    for (int c = 0; c < clean.Length; c++)
+                        if (char.IsLetterOrDigit(clean[c]))
+                            outTokens.Add(clean[c].ToString());
+                }
+            }
+
+            if (outTokens.Count == 0 && toks.Count > 0)
+            {
+                bool isQuestion = text.IndexOf('?') >= 0;
+                for (int i = 0; i < toks.Count; i++)
+                {
+                    string fb;
+                    if (_shortFallback.TryGetValue(toks[i], out fb) || _shortFallback.TryGetValue(StripAccents(toks[i]), out fb))
+                    {
+                        if (isQuestion && fb == "SIM") fb = "VERDADE";
+                        string hit = ResolveSign(fb) ?? StemAndMatch(toks[i]);
+                        if (hit != null) { outTokens.Add(hit); break; }
+                    }
+                }
+                if (outTokens.Count == 0)
+                {
+                    string clean = StripAccents(toks[0]);
                     for (int c = 0; c < clean.Length; c++)
                         if (char.IsLetterOrDigit(clean[c]))
                             outTokens.Add(clean[c].ToString());
@@ -345,7 +628,7 @@ namespace VLibrasAdaptorApp
     public static class SubtitleParser
     {
         private static readonly Regex TimeRegex = new Regex(@"(?:(?<h>\d{1,2}):)?(?<m>\d{2}):(?<s>\d{2})[,.](?<ms>\d{1,3})", RegexOptions.Compiled);
-        private static readonly Regex TagStrip = new Regex(@"<[^>]+>|\{\\[^}]+\}", RegexOptions.Compiled);
+        private static readonly Regex TagStrip = new Regex(@"</?(?:i|b|u|s|font|span|br|p|div|c|ruby|rt|v|lang)\b[^>]*>|\{\\[^}]+\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         public static string ReadTextSmart(string path)
         {
@@ -1317,8 +1600,9 @@ namespace VLibrasAdaptorApp
                     SetBusyState(true, "Verificando cache local dos sinais 3D do VLibras...", 18);
                     PrefetchBundles(snapshot);
 
-                    // Monta JSON da tarefa para o Gravador 3D VLibras
-                    _activeJobJson = BuildJobJson(snapshot, totalDuration, avatar, speed, bgMode, capMode, 24);
+                    // Monta JSON da tarefa para o Gravador 3D VLibras (informa se há vídeo fixando o tempo ou se pode usar relógio elástico 100% completo)
+                    bool hasSourceVid = !string.IsNullOrEmpty(_currentVideoPath) && File.Exists(_currentVideoPath);
+                    _activeJobJson = BuildJobJson(snapshot, totalDuration, avatar, speed, bgMode, capMode, 24, hasSourceVid);
 
                     SetBusyState(true, "Gravando Avatar 3D VLibras (acompanhe na janela 3D aberta)...", 25);
                     string url = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}/recorder", _serverPort);
@@ -1825,6 +2109,10 @@ namespace VLibrasAdaptorApp
             string sign = Uri.UnescapeDataString(rawSign ?? "").Trim();
             if (sign.Length == 0) return null;
 
+            // Caso o usuário tenha digitado a glosa sem acento (ex: MUSICA -> MÚSICA), resolve a chave oficial
+            string canonical = _glossEngine != null ? _glossEngine.ResolveSign(sign) : null;
+            if (canonical != null) sign = canonical;
+
             string cacheFile = GetBundleCacheFile(sign);
             if (File.Exists(cacheFile))
             {
@@ -1844,9 +2132,9 @@ namespace VLibrasAdaptorApp
                 try
                 {
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(urls[i]);
-                    req.Timeout = 6000;
-                    req.ReadWriteTimeout = 6000;
-                    req.UserAgent = "VLibras_Adaptor/2.0";
+                    req.Timeout = 8000;
+                    req.ReadWriteTimeout = 8000;
+                    req.UserAgent = "VLibras_Adaptor/2.1";
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (Stream st = resp.GetResponseStream())
                     using (MemoryStream ms = new MemoryStream())
@@ -1872,8 +2160,11 @@ namespace VLibrasAdaptorApp
             HashSet<string> unique = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < cues.Count; i++)
             {
-                if (string.IsNullOrWhiteSpace(cues[i].Gloss)) continue;
-                string[] parts = cues[i].Gloss.Split(' ');
+                if (string.IsNullOrWhiteSpace(cues[i].Gloss))
+                {
+                    cues[i].Gloss = _glossEngine.Translate(cues[i].Text);
+                }
+                string[] parts = (cues[i].Gloss ?? "").Split(' ');
                 for (int p = 0; p < parts.Length; p++)
                 {
                     string tok = parts[p].Trim();
@@ -1883,6 +2174,7 @@ namespace VLibrasAdaptorApp
             if (unique.Count == 0) return;
 
             List<string> list = new List<string>(unique);
+            HashSet<string> verifiedOk = new HashSet<string>(StringComparer.Ordinal);
             int idx = 0;
             int workers = Math.Min(6, list.Count);
             ManualResetEvent doneEvt = new ManualResetEvent(false);
@@ -1898,7 +2190,11 @@ namespace VLibrasAdaptorApp
                         {
                             int myIdx = Interlocked.Increment(ref idx) - 1;
                             if (myIdx >= list.Count) break;
-                            FetchOrCacheBundle(list[myIdx]);
+                            string s = list[myIdx];
+                            if (FetchOrCacheBundle(s) != null)
+                            {
+                                lock (verifiedOk) verifiedOk.Add(s);
+                            }
                         }
                     }
                     finally
@@ -1908,7 +2204,42 @@ namespace VLibrasAdaptorApp
                     }
                 });
             }
-            doneEvt.WaitOne(25000);
+            doneEvt.WaitOne(35000);
+
+            // Auto-reparo anti-404: se algum sinal raro falhou no servidor, converte apenas ele em datilologia A-Z validada!
+            for (int i = 0; i < cues.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(cues[i].Gloss)) continue;
+                string[] parts = cues[i].Gloss.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                bool changed = false;
+                List<string> repaired = new List<string>(parts.Length + 4);
+                for (int p = 0; p < parts.Length; p++)
+                {
+                    string tok = parts[p];
+                    if (verifiedOk.Contains(tok))
+                    {
+                        repaired.Add(tok);
+                    }
+                    else
+                    {
+                        changed = true;
+                        string clean = LibrasGlossEngine.StripAccents(tok.ToUpperInvariant());
+                        for (int c = 0; c < clean.Length; c++)
+                        {
+                            if (char.IsLetterOrDigit(clean[c]))
+                            {
+                                string chStr = clean[c].ToString();
+                                FetchOrCacheBundle(chStr);
+                                repaired.Add(chStr);
+                            }
+                        }
+                    }
+                }
+                if (changed && repaired.Count > 0)
+                {
+                    cues[i].Gloss = string.Join(" ", repaired.ToArray());
+                }
+            }
         }
 
         private static string EscapeJson(string s)
@@ -1929,12 +2260,12 @@ namespace VLibrasAdaptorApp
             return sb.ToString();
         }
 
-        private static string BuildJobJson(IList<SubtitleCueItem> cues, double duration, string avatar, double speed, string bgMode, string captionMode, int fps)
+        private static string BuildJobJson(IList<SubtitleCueItem> cues, double duration, string avatar, double speed, string bgMode, string captionMode, int fps, bool hasVideo)
         {
             StringBuilder sb = new StringBuilder();
             sb.Append("{");
-            sb.AppendFormat(CultureInfo.InvariantCulture, "\"autorun\":true,\"duration\":{0:0.000},\"avatar\":\"{1}\",\"speed\":{2:0.00},\"bgMode\":\"{3}\",\"captionMode\":\"{4}\",\"fps\":{5},\"cues\":[",
-                duration, EscapeJson(avatar), speed, EscapeJson(bgMode), EscapeJson(captionMode), fps);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "\"autorun\":true,\"hasVideo\":{0},\"duration\":{1:0.000},\"avatar\":\"{2}\",\"speed\":{3:0.00},\"bgMode\":\"{4}\",\"captionMode\":\"{5}\",\"fps\":{6},\"cues\":[",
+                hasVideo ? "true" : "false", duration, EscapeJson(avatar), speed, EscapeJson(bgMode), EscapeJson(captionMode), fps);
 
             for (int i = 0; i < cues.Count; i++)
             {
@@ -1996,7 +2327,7 @@ namespace VLibrasAdaptorApp
                         if (matchState == 4 || hdrBuf.Length > 32768) break;
                     }
 
-                    string headerText = Encoding.ASCII.GetString(hdrBuf.ToArray());
+                    string headerText = Encoding.UTF8.GetString(hdrBuf.ToArray());
                     string[] lines = headerText.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
                     if (lines.Length == 0) return;
 

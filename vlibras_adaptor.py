@@ -354,7 +354,7 @@ async def api_finalize_recording(
         raw_webm,
         jdir / janela_name,
         fps=fps,
-        target_duration=meta.get("timeline_duration"),
+        target_duration=None,
     )
     if raw_webm.is_file():
         raw_webm.unlink()

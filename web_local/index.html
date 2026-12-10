@@ -493,16 +493,28 @@
     const state = {
       unityLoaded: false,
       unityPlaying: false,
+      unityLoading: false,
+      glossCounter: 0,
+      glossTotal: 0,
       jobId: null,
       duration: 0,
       hasSourceVideo: false,
       cues: [],
       activeCueIndex: -1,
-      lastTriggeredCueIndex: -1,
       isPreviewing: false,
       isRecording: false,
-      timerStartMs: 0,
+      lastTickMs: 0,
       currentTimeSec: 0,
+      nextEnqueueIdx: 0,
+      pendingQueue: [],
+      currentCue: null,
+      currentCueIdx: -1,
+      currentCueStartMs: 0,
+      currentCueMaxMs: 0,
+      currentCueSpeed: 1.25,
+      sawUnityActiveForCue: false,
+      dispatchBusy: false,
+      finishSettleUntilMs: 0,
       mediaRecorder: null,
       recordedChunks: [],
     };
@@ -563,6 +575,10 @@
       sendUnity("PlayerManager", "setSlider", parseFloat(el.avatarSpeed.value));
     }
 
+    function parseBoolFlag(v) {
+      return v === true || v === "True" || v === "true" || v === 1;
+    }
+
     window.addEventListener("message", (ev) => {
       const d = ev.data;
       if (!d || d.type !== "unity_event") return;
@@ -573,12 +589,24 @@
         }
       } else if (d.event === "on_load_player") {
         state.unityLoaded = true;
-        el.engineStatus.textContent = "VLibras 3D Pronto (Offline-First)";
+        el.engineStatus.textContent = "VLibras 3D Pronto (Fila Completa)";
         el.engineStatus.classList.add("ok");
         configureUnityBridge();
+        sendUnity("PlayerManager", "stopAll");
         updateActionButtons();
       } else if (d.event === "on_playing_state_change") {
-        state.unityPlaying = Boolean(d.data);
+        const arr = Array.isArray(d.data) ? d.data : [d.data];
+        state.unityPlaying = parseBoolFlag(arr[0]);
+        state.unityLoading = arr.length > 3 ? parseBoolFlag(arr[3]) : false;
+        if (state.currentCue && (state.unityPlaying || state.unityLoading)) {
+          state.sawUnityActiveForCue = true;
+        }
+      } else if (d.event === "counter_gloss") {
+        if (Array.isArray(d.data) && d.data.length >= 2) {
+          state.glossCounter = Number(d.data[0]) || 0;
+          state.glossTotal = Number(d.data[1]) || 0;
+          if (state.currentCue && state.glossTotal > 0) state.sawUnityActiveForCue = true;
+        }
       }
     });
 
@@ -719,14 +747,6 @@
       renderCompositorFrame();
     }, 40);
 
-    function findCueAtTime(t) {
-      for (let i = 0; i < state.cues.length; i++) {
-        const c = state.cues[i];
-        if (t >= c.start && t <= c.end) return i;
-      }
-      return -1;
-    }
-
     function highlightActiveRow(idx) {
       const rows = el.cuesTbody.querySelectorAll("tr[data-idx]");
       rows.forEach((r) => {
@@ -734,56 +754,157 @@
       });
     }
 
+    function applyEmotionForText(txt) {
+      const t = txt || "";
+      if (t.includes("?")) sendUnity("EmotionBridge", "ApplySurpriseEmotion", 2);
+      else if (t.includes("!")) sendUnity("EmotionBridge", "ApplyHappyEmotion", 2);
+      else sendUnity("EmotionBridge", "ApplyDefaultEmotion", 2);
+    }
+
+    function isCueCompleted(nowMs) {
+      if (!state.currentCue) return true;
+      const elapsed = nowMs - state.currentCueStartMs;
+      if (state.sawUnityActiveForCue && elapsed > 260 && !state.unityPlaying && !state.unityLoading) return true;
+      if (!state.sawUnityActiveForCue && elapsed > 1800 && !state.unityPlaying && !state.unityLoading) return true;
+      return elapsed >= state.currentCueMaxMs;
+    }
+
+    function dispatchNextQueuedCue(needCleanStop) {
+      if (state.dispatchBusy || state.pendingQueue.length === 0) return;
+      state.dispatchBusy = true;
+
+      const item = state.pendingQueue.shift();
+      const cue = item.cue;
+      const cueIdx = item.idx;
+      const nextStart = cueIdx + 1 < state.cues.length ? state.cues[cueIdx + 1].start : Math.max(cue.end + 2.5, state.duration);
+      const availWin = Math.max(0.8, nextStart - cue.start);
+      const tokens = (cue.gloss || "").split(/\s+/).filter(Boolean);
+      const baseSpeed = parseFloat(el.avatarSpeed.value) || 1.25;
+
+      let targetSpd = Math.max(baseSpeed, (tokens.length * 1.15) / availWin);
+      if (state.pendingQueue.length > 0) targetSpd = Math.max(targetSpd, 2.2);
+      targetSpd = Math.min(2.5, Number(targetSpd.toFixed(2)));
+
+      const firePlay = () => {
+        state.currentCue = cue;
+        state.currentCueIdx = cueIdx;
+        state.activeCueIndex = cueIdx;
+        state.currentCueStartMs = performance.now();
+        state.currentCueSpeed = targetSpd;
+        state.currentCueMaxMs = Math.max(2400, ((tokens.length * 1650) / Math.max(0.8, targetSpd)) + 1600);
+        state.sawUnityActiveForCue = false;
+        state.glossCounter = 0;
+        state.glossTotal = tokens.length;
+
+        highlightActiveRow(cueIdx);
+        if (state.unityLoaded && cue.gloss) {
+          applyEmotionForText(cue.text);
+          sendUnity("PlayerManager", "setSlider", targetSpd);
+          sendUnity("PlayerManager", "playNow", cue.gloss);
+        }
+        state.dispatchBusy = false;
+      };
+
+      if (needCleanStop) {
+        sendUnity("PlayerManager", "stopAll");
+        state.unityPlaying = false;
+        state.unityLoading = false;
+        setTimeout(firePlay, 70);
+      } else {
+        firePlay();
+      }
+    }
+
     function tickTimeline() {
       if (!state.isPreviewing && !state.isRecording) return;
 
-      let t = 0;
+      const nowMs = performance.now();
+      const dtSec = Math.min(0.25, Math.max(0.0, (nowMs - state.lastTickMs) / 1000.0));
+      state.lastTickMs = nowMs;
+
       if (state.hasSourceVideo && !el.sourceVideo.paused) {
-        t = el.sourceVideo.currentTime;
+        state.currentTimeSec = el.sourceVideo.currentTime;
       } else {
-        t = (performance.now() - state.timerStartMs) / 1000.0;
+        // Relógio elástico sem cortes quando não há vídeo travando o tempo
+        let holdClock = false;
+        if (!state.hasSourceVideo && state.currentCue && !state.dispatchBusy) {
+          if (state.pendingQueue.length > 0) holdClock = true;
+          else if (state.nextEnqueueIdx < state.cues.length && (state.currentTimeSec + dtSec) >= state.cues[state.nextEnqueueIdx].start) {
+            holdClock = true;
+          }
+        }
+        if (!holdClock) state.currentTimeSec += dtSec;
       }
-      state.currentTimeSec = t;
+
+      const t = state.currentTimeSec;
       el.clockDisplay.textContent = `${fmtClock(t)} / ${fmtClock(state.duration)}`;
 
-      if (state.duration > 0) {
-        const pct = Math.min(100, (t / state.duration) * 100);
-        if (state.isRecording) el.recProgress.style.width = `${pct.toFixed(1)}%`;
-      }
-
-      const cueIdx = findCueAtTime(t);
-      if (cueIdx !== state.activeCueIndex) {
-        state.activeCueIndex = cueIdx;
-        highlightActiveRow(cueIdx);
-        if (cueIdx >= 0 && cueIdx !== state.lastTriggeredCueIndex) {
-          state.lastTriggeredCueIndex = cueIdx;
-          const cue = state.cues[cueIdx];
-          if (state.unityLoaded && cue.gloss) {
-            // Ajusta velocidade proporcionalmente se a frase tiver muitos sinais num intervalo curto
-            const baseSpeed = parseFloat(el.avatarSpeed.value) || 1.25;
-            const signCount = cue.gloss.split(/\s+/).filter(Boolean).length;
-            const cueDur = Math.max(0.8, cue.end - cue.start);
-            const autoSpeed = Math.min(2.0, Math.max(baseSpeed, (signCount * 0.85) / cueDur));
-            sendUnity("PlayerManager", "setSlider", Number(autoSpeed.toFixed(2)));
-            sendUnity("PlayerManager", "playNow", cue.gloss);
-          }
+      while (state.nextEnqueueIdx < state.cues.length && t >= state.cues[state.nextEnqueueIdx].start) {
+        const idx = state.nextEnqueueIdx++;
+        const cand = state.cues[idx];
+        if (cand.gloss && cand.gloss.trim()) {
+          state.pendingQueue.push({ idx, cue: cand });
         }
       }
 
-      if (t >= state.duration) {
-        if (state.isRecording) {
-          finish3DRecording();
-        } else {
-          stopTimeline();
+      if (state.currentCue) {
+        if (isCueCompleted(nowMs)) {
+          state.currentCue = null;
+          if (state.pendingQueue.length > 0) {
+            dispatchNextQueuedCue(true);
+          } else {
+            state.activeCueIndex = -1;
+            highlightActiveRow(-1);
+          }
+        } else if (state.pendingQueue.length > 0) {
+          if (state.currentCueSpeed < 2.5) {
+            state.currentCueSpeed = 2.5;
+            sendUnity("PlayerManager", "setSlider", 2.5);
+          }
+          const onFinalSign = state.glossTotal > 0 && state.glossCounter >= (state.glossTotal - 1);
+          const cueElapsed = nowMs - state.currentCueStartMs;
+          if (state.hasSourceVideo && !state.unityLoading && !onFinalSign && (state.pendingQueue.length >= 3 || cueElapsed > 5500)) {
+            state.currentCue = null;
+            dispatchNextQueuedCue(true);
+          }
+        }
+      } else if (state.pendingQueue.length > 0 && !state.dispatchBusy) {
+        dispatchNextQueuedCue(false);
+      }
+
+      if (state.duration > 0 && state.isRecording) {
+        const cuesDone = state.nextEnqueueIdx - state.pendingQueue.length - (state.currentCue ? 1 : 0);
+        const cueRatio = state.cues.length > 0 ? Math.max(0, cuesDone) / state.cues.length : 1;
+        const timeRatio = Math.min(1, t / state.duration);
+        const pct = Math.min(99, ((timeRatio * 0.5) + (cueRatio * 0.5)) * 100);
+        el.recProgress.style.width = `${pct.toFixed(1)}%`;
+      }
+
+      const allEnqueued = state.nextEnqueueIdx >= state.cues.length;
+      const allFinished = allEnqueued && state.pendingQueue.length === 0 && !state.currentCue && !state.dispatchBusy && !state.unityPlaying && !state.unityLoading;
+
+      if (t >= state.duration && allFinished) {
+        if (state.finishSettleUntilMs === 0) {
+          state.finishSettleUntilMs = nowMs + 350;
+        } else if (nowMs >= state.finishSettleUntilMs) {
+          if (state.isRecording) {
+            finish3DRecording();
+          } else {
+            stopTimeline();
+          }
         }
       }
     }
 
     function startTimeline(recordMode) {
       state.activeCueIndex = -1;
-      state.lastTriggeredCueIndex = -1;
       state.currentTimeSec = 0;
-      state.timerStartMs = performance.now();
+      state.lastTickMs = performance.now();
+      state.nextEnqueueIdx = 0;
+      state.pendingQueue = [];
+      state.currentCue = null;
+      state.dispatchBusy = false;
+      state.finishSettleUntilMs = 0;
       configureUnityBridge();
       sendUnity("PlayerManager", "stopAll");
 
@@ -800,6 +921,9 @@
 
     function stopTimeline() {
       state.isPreviewing = false;
+      state.pendingQueue = [];
+      state.currentCue = null;
+      state.dispatchBusy = false;
       if (state.hasSourceVideo) {
         el.sourceVideo.pause();
         el.sourceVideo.muted = false;

@@ -36,7 +36,10 @@ class SubtitleCue:
 _SRT_VTT_TIME_RE = re.compile(
     r"(?:(?P<h>\d{1,2}):)?(?P<m>\d{2}):(?P<s>\d{2})[,.](?P<ms>\d{1,3})"
 )
-_TAG_STRIP_RE = re.compile(r"<[^>]+>|\{\\[^}]+\}")
+_TAG_STRIP_RE = re.compile(
+    r"</?(?:i|b|u|s|font|span|br|p|div|c|ruby|rt|v|lang)\b[^>]*>|\{\\[^}]+\}",
+    re.IGNORECASE,
+)
 
 
 def parse_timestamp(ts: str) -> float:
