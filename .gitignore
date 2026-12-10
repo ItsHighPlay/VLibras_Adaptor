@@ -2,9 +2,10 @@
 autenticacao.json
 credenciais.json
 
-# Ambientes virtuais e caches Python
+# Ambientes virtuais, binários baixados sob demanda e caches Python
 .venv/
 venv/
+bin/
 __pycache__/
 *.py[cod]
 .pytest_cache/

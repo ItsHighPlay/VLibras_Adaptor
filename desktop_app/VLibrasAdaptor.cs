@@ -813,18 +813,21 @@ namespace VLibrasAdaptorApp
             Panel card4 = CreateCardPanel();
             root.Controls.Add(card4, 0, 3);
 
-            _btnConvert3D = CreateStyledButton("🎬 GERAR VÍDEO 3D DA JANELA DE LIBRAS (.MP4)", 14, 12, 395, 42, AccentGreen, Color.FromArgb(5, 46, 22));
-            _btnConvert3D.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+            _btnConvert3D = CreateStyledButton("🎬 GERAR VÍDEO 3D JANELA DE LIBRAS (.MP4)", 14, 12, 340, 42, AccentGreen, Color.FromArgb(5, 46, 22));
+            _btnConvert3D.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
             _btnConvert3D.Click += delegate { StartConversion(true); };
 
-            _btnConvertFast = CreateStyledButton("⚡ Gerar Vídeo Rápido Glosa (1s, sem 3D)", 418, 12, 265, 42, AccentAmber, Color.FromArgb(69, 26, 3));
+            _btnConvertFast = CreateStyledButton("⚡ Modo Rápido Glosa (1s)", 362, 12, 205, 42, AccentAmber, Color.FromArgb(69, 26, 3));
             _btnConvertFast.Click += delegate { StartConversion(false); };
 
-            _btnOpenFolder = CreateStyledButton("📂 Abrir Pasta", 692, 12, 150, 42, InputDark, TextPrimary);
+            Button btnShowCode = CreateStyledButton("</> Ver Código Usado", 575, 12, 162, 42, InputDark, AccentBlue);
+            btnShowCode.Click += delegate { OpenCodeInspectorDialog(); };
+
+            _btnOpenFolder = CreateStyledButton("📂 Abrir Pasta", 745, 12, 128, 42, InputDark, TextPrimary);
             _btnOpenFolder.Enabled = false;
             _btnOpenFolder.Click += delegate { OpenOutputInExplorer(); };
 
-            _btnPlayVlc = CreateStyledButton("▶ Abrir no VLC", 850, 12, 160, 42, AccentBlue, Color.FromArgb(8, 47, 73));
+            _btnPlayVlc = CreateStyledButton("▶ Abrir no VLC", 881, 12, 130, 42, AccentBlue, Color.FromArgb(8, 47, 73));
             _btnPlayVlc.Enabled = false;
             _btnPlayVlc.Click += delegate { PlayInVlc(); };
 
@@ -844,7 +847,7 @@ namespace VLibrasAdaptorApp
 
             card4.Controls.AddRange(new Control[]
             {
-                _btnConvert3D, _btnConvertFast, _btnOpenFolder, _btnPlayVlc, _progressBar, _lblStatus
+                _btnConvert3D, _btnConvertFast, btnShowCode, _btnOpenFolder, _btnPlayVlc, _progressBar, _lblStatus
             });
         }
 
@@ -1130,11 +1133,58 @@ namespace VLibrasAdaptorApp
             }
         }
 
+        private readonly List<string> _executedCommandsLog = new List<string>();
+
+        private string ResolveMediaTool(string toolBaseName)
+        {
+            string exeName = toolBaseName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? toolBaseName
+                : toolBaseName + ".exe";
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string[] candidates = new string[]
+            {
+                Path.Combine(_appRoot, "bin", exeName),
+                Path.Combine(_appRoot, exeName),
+                Path.Combine(localApp, "Microsoft", "WinGet", "Links", exeName),
+                Path.Combine(userProf, "scoop", "shims", exeName),
+                Path.Combine(@"C:\ffmpeg\bin", exeName),
+                Path.Combine(@"C:\ProgramData\chocolatey\bin", exeName)
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i]))
+                    return candidates[i];
+            }
+            return toolBaseName;
+        }
+
+        private bool CheckFfmpegAvailable()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(ResolveMediaTool("ffmpeg"), "-version");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                using (Process p = Process.Start(psi))
+                {
+                    p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(4000);
+                    return p.ExitCode == 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private double ProbeDuration(string mediaPath)
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo("ffprobe",
+                ProcessStartInfo psi = new ProcessStartInfo(ResolveMediaTool("ffprobe"),
                     string.Format("-v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \"{0}\"", mediaPath));
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
@@ -1207,6 +1257,22 @@ namespace VLibrasAdaptorApp
             _pendingFps = 24;
             _pendingMergeVideo = mergeVideo;
 
+            if (!CheckFfmpegAvailable())
+            {
+                string installerBat = Path.Combine(_appRoot, "INSTALAR_E_USAR_WINDOWS.bat");
+                DialogResult ans = MessageBox.Show(this,
+                    "O componente de vídeo FFmpeg ainda não foi encontrado neste computador.\r\n\r\n" +
+                    "Deseja executar o instalador automático ('INSTALAR_E_USAR_WINDOWS.bat') para baixar e configurar o FFmpeg sozinho agora?",
+                    "Configurar FFmpeg Automaticamente",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (ans == DialogResult.Yes && File.Exists(installerBat))
+                {
+                    Process.Start(installerBat);
+                }
+                return;
+            }
+
             SetBusyState(true, "Preparando conversão...", 5);
 
             Thread worker = new Thread(delegate()
@@ -1273,11 +1339,60 @@ namespace VLibrasAdaptorApp
 
         private string RunWhisperViaWsl(string winVideoPath, string winOutFolder, string baseName)
         {
+            string pyScript = Path.Combine(_appRoot, "vlibras_adaptor.py");
+            if (!File.Exists(pyScript)) pyScript = Path.Combine(_appRoot, "lancap_local.py");
+
+            // 1. Tenta Python local do Windows (.venv\Scripts\python.exe ou python.exe)
+            string[] winPyCandidates = new string[]
+            {
+                Path.Combine(_appRoot, ".venv", "Scripts", "python.exe"),
+                "python.exe"
+            };
+            for (int i = 0; i < winPyCandidates.Length; i++)
+            {
+                try
+                {
+                    if (i == 0 && !File.Exists(winPyCandidates[0])) continue;
+                    if (!File.Exists(pyScript)) break;
+                    string pyArgs = string.Format("\"{0}\" --video \"{1}\" --whisper-model tiny --no-merge -o \"{2}\"",
+                        pyScript, winVideoPath, winOutFolder);
+                    lock (_executedCommandsLog)
+                        _executedCommandsLog.Add(winPyCandidates[i] + " " + pyArgs);
+                    ProcessStartInfo wPsi = new ProcessStartInfo(winPyCandidates[i], pyArgs);
+                    wPsi.UseShellExecute = false;
+                    wPsi.CreateNoWindow = true;
+                    wPsi.RedirectStandardError = true;
+                    wPsi.RedirectStandardOutput = true;
+                    using (Process wp = Process.Start(wPsi))
+                    {
+                        wp.StandardOutput.ReadToEnd();
+                        wp.StandardError.ReadToEnd();
+                        wp.WaitForExit();
+                        string expWin = Path.Combine(winOutFolder, "legenda.srt");
+                        if (wp.ExitCode == 0 && File.Exists(expWin))
+                        {
+                            string renWin = Path.Combine(winOutFolder, baseName + ".srt");
+                            if (!string.Equals(expWin, renWin, StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (File.Exists(renWin)) File.Delete(renWin);
+                                File.Move(expWin, renWin);
+                            }
+                            return renWin;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Fallback automático para ambiente WSL caso o usuário use faster-whisper no Linux/WSL
+            string wslRoot = ToWslPath(_appRoot);
             string wslVid = ToWslPath(winVideoPath);
             string wslOut = ToWslPath(winOutFolder);
             string cmdArgs = string.Format(
-                "-e /home/ariel_/.gemini/antigravity/scratch/lancap/.venv/bin/python /home/ariel_/.gemini/antigravity/scratch/lancap/lancap_local.py --video \"{0}\" --whisper-model tiny --no-merge -o \"{1}\"",
-                wslVid, wslOut);
+                "-e bash -lc \"if [ -x '{0}/.venv/bin/python' ]; then PY='{0}/.venv/bin/python'; else PY=python3; fi; $PY '{0}/vlibras_adaptor.py' --video '{1}' --whisper-model tiny --no-merge -o '{2}'\"",
+                wslRoot, wslVid, wslOut);
+            lock (_executedCommandsLog)
+                _executedCommandsLog.Add("wsl.exe " + cmdArgs);
 
             ProcessStartInfo psi = new ProcessStartInfo("wsl.exe", cmdArgs);
             psi.UseShellExecute = false;
@@ -1299,7 +1414,7 @@ namespace VLibrasAdaptorApp
                     }
                     return renamed;
                 }
-                throw new Exception("Não foi possível transcrever via Whisper Local: " + stderr);
+                throw new Exception("Para vídeos SEM arquivo .SRT, instale o Whisper Local (Python) ou selecione um arquivo .SRT pronto. Detalhe: " + stderr);
             }
         }
 
@@ -1364,7 +1479,12 @@ namespace VLibrasAdaptorApp
 
         private void RunFfmpeg(string arguments)
         {
-            ProcessStartInfo psi = new ProcessStartInfo("ffmpeg", arguments);
+            string ffExe = ResolveMediaTool("ffmpeg");
+            lock (_executedCommandsLog)
+            {
+                _executedCommandsLog.Add("\"" + ffExe + "\" " + arguments);
+            }
+            ProcessStartInfo psi = new ProcessStartInfo(ffExe, arguments);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.RedirectStandardError = true;
@@ -1374,6 +1494,152 @@ namespace VLibrasAdaptorApp
                 p.WaitForExit();
                 if (p.ExitCode != 0)
                     throw new Exception("FFmpeg erro: " + err);
+            }
+        }
+
+        private string BuildCodePreviewSummary()
+        {
+            string ffExe = ResolveMediaTool("ffmpeg");
+            string avatar = _cmbAvatar.SelectedIndex == 1 ? "hosana" : (_cmbAvatar.SelectedIndex == 2 ? "guga" : "icaro");
+            string bgMode = _cmbBg.SelectedIndex == 1 ? "chroma (#00B140)" : (_cmbBg.SelectedIndex == 2 ? "light (#F8FAFC)" : "dark (#101827)");
+            double[] scales = new double[] { 0.34, 0.26, 0.42 };
+            double scale = scales[Math.Max(0, _cmbScale.SelectedIndex)];
+            string sampleGloss = _cuesList.Count > 0 ? _cuesList[0].Gloss : "OLÁ BEM_VINDO JANELA LIBRAS";
+            string sampleVid = !string.IsNullOrEmpty(_currentVideoPath) ? _currentVideoPath : "meu_video.mp4";
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("// ==========================================================================");
+            sb.AppendLine("// 1. COMANDOS E PIPELINE ATIVOS NA SUA CONFIGURAÇÃO ATUAL (VLibras_Adaptor)");
+            sb.AppendLine("// ==========================================================================");
+            sb.AppendLine();
+            sb.AppendLine("// [A] Ponte JavaScript -> Motor 3D Oficial VLibras (Unity WebGL Local):");
+            sb.AppendLine("unityWindow.postMessage({ type: \"unity\", object: \"PlayerManager\", method: \"setBaseUrl\", params: \"http://127.0.0.1:" + _serverPort + "/api/bundles/\" }, \"*\");");
+            sb.AppendLine("unityWindow.postMessage({ type: \"unity\", object: \"PlayerManager\", method: \"Change\", params: \"" + avatar + "\" }, \"*\");");
+            sb.AppendLine("unityWindow.postMessage({ type: \"unity\", object: \"PlayerManager\", method: \"playNow\", params: \"" + sampleGloss + "\" }, \"*\");");
+            sb.AppendLine();
+            sb.AppendLine("// [B] Captura de Vídeo do Framebuffer WebGL (preserveDrawingBuffer = true) -> H.264 MP4:");
+            sb.AppendLine(string.Format("\"{0}\" -y -i \"_temp_capture.webm\" -vf \"fps=24,scale=trunc(iw/2)*2:trunc(ih/2)*2\" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -an -movflags +faststart \"janela_libras.mp4\"", ffExe));
+            sb.AppendLine();
+            sb.AppendLine("// [C] Mesclagem Picture-in-Picture / Chroma Key (" + bgMode + ") + Faixa .SRT p/ VLC:");
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "\"{0}\" -y -i \"{1}\" -i \"janela_libras.mp4\" -i \"legenda.srt\" -filter_complex \"[1:v][0:v]scale2ref=w=-2:h=ih*{2:0.00}[pip_s][base];[base][pip_s]overlay=W-w-20:H-h-20:eof_action=pass[vout]\" -map \"[vout]\" -map 0:a? -map 2:0 -c:s mov_text -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a copy \"video_com_janela_libras.mp4\"",
+                ffExe, sampleVid, scale));
+            sb.AppendLine();
+            sb.AppendLine("// [D] Comando de Sincronização Instantânea no VLC Media Player (Sem Recodificar o Filme):");
+            sb.AppendLine(string.Format("vlc.exe \"{0}\" --input-slave=\"janela_libras.mp4\" --sub-file=\"legenda.srt\"", sampleVid));
+
+            lock (_executedCommandsLog)
+            {
+                if (_executedCommandsLog.Count > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("// ==========================================================================");
+                    sb.AppendLine("// 2. HISTÓRICO REAL DE COMANDOS EXECUTADOS NESTA SESSÃO:");
+                    sb.AppendLine("// ==========================================================================");
+                    for (int i = 0; i < _executedCommandsLog.Count; i++)
+                    {
+                        sb.AppendLine("[" + (i + 1) + "] " + _executedCommandsLog[i]);
+                    }
+                }
+            }
+            return sb.ToString();
+        }
+
+        private void OpenCodeInspectorDialog()
+        {
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "VLibras_Adaptor — Código-Fonte & Comandos Usados (100% Código Aberto)";
+                dlg.Size = new Size(940, 650);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.BackColor = BgDark;
+                dlg.ForeColor = TextPrimary;
+                dlg.Font = new Font("Segoe UI", 9.5f);
+
+                Panel topBar = new Panel();
+                topBar.Dock = DockStyle.Top;
+                topBar.Height = 48;
+                topBar.BackColor = CardDark;
+                topBar.Padding = new Padding(10);
+
+                ComboBox cmbFiles = new ComboBox();
+                cmbFiles.Location = new Point(12, 10);
+                cmbFiles.Size = new Size(470, 28);
+                cmbFiles.DropDownStyle = ComboBoxStyle.DropDownList;
+                cmbFiles.BackColor = InputDark;
+                cmbFiles.ForeColor = TextPrimary;
+
+                string[] labels = new string[]
+                {
+                    "1. Comandos Executados (FFmpeg / WebGL / VLC) na Configuração Atual",
+                    "2. Código C# Nativo do Aplicativo (desktop_app\\VLibrasAdaptor.cs)",
+                    "3. Código HTML5/JS do Gravador 3D VLibras (desktop_app\\studio_recorder.html)",
+                    "4. Código Python Compilador de Glosa 22.498 Sinais (util\\libras_gloss.py)",
+                    "5. Código Python Servidor & Whisper INT8 (vlibras_adaptor.py)",
+                    "6. Script Instalador Automático Windows (INSTALAR_E_USAR_WINDOWS.bat)"
+                };
+                string[] relPaths = new string[]
+                {
+                    "",
+                    Path.Combine(_appRoot, "desktop_app", "VLibrasAdaptor.cs"),
+                    _recorderHtmlPath,
+                    Path.Combine(_appRoot, "util", "libras_gloss.py"),
+                    Path.Combine(_appRoot, "vlibras_adaptor.py"),
+                    Path.Combine(_appRoot, "INSTALAR_E_USAR_WINDOWS.bat")
+                };
+                cmbFiles.Items.AddRange(labels);
+
+                TextBox codeBox = new TextBox();
+                codeBox.Multiline = true;
+                codeBox.ReadOnly = true;
+                codeBox.ScrollBars = ScrollBars.Both;
+                codeBox.WordWrap = false;
+                codeBox.Dock = DockStyle.Fill;
+                codeBox.BackColor = Color.FromArgb(13, 19, 33);
+                codeBox.ForeColor = Color.FromArgb(226, 232, 240);
+                codeBox.Font = new Font("Consolas", 9.5f);
+
+                Button btnCopy = CreateStyledButton("📋 Copiar Código", 495, 8, 155, 31, AccentBlue, Color.FromArgb(8, 47, 73));
+                btnCopy.Click += delegate
+                {
+                    if (!string.IsNullOrEmpty(codeBox.Text))
+                    {
+                        Clipboard.SetText(codeBox.Text);
+                        MessageBox.Show(dlg, "Código copiado para a área de transferência!", "Copiado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                };
+
+                Button btnOpenSrc = CreateStyledButton("📂 Abrir Pasta do Código", 660, 8, 195, 31, InputDark, TextPrimary);
+                btnOpenSrc.Click += delegate
+                {
+                    Process.Start("explorer.exe", "\"" + _appRoot + "\"");
+                };
+
+                cmbFiles.SelectedIndexChanged += delegate
+                {
+                    int idx = cmbFiles.SelectedIndex;
+                    if (idx <= 0)
+                    {
+                        codeBox.Text = BuildCodePreviewSummary();
+                    }
+                    else if (idx < relPaths.Length && File.Exists(relPaths[idx]))
+                    {
+                        codeBox.Text = File.ReadAllText(relPaths[idx], Encoding.UTF8).Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    }
+                    else
+                    {
+                        codeBox.Text = "// Arquivo não encontrado em: " + relPaths[idx];
+                    }
+                    codeBox.SelectionStart = 0;
+                    codeBox.ScrollToCaret();
+                };
+
+                topBar.Controls.AddRange(new Control[] { cmbFiles, btnCopy, btnOpenSrc });
+                dlg.Controls.Add(codeBox);
+                dlg.Controls.Add(topBar);
+
+                cmbFiles.SelectedIndex = 0;
+                dlg.ShowDialog(this);
             }
         }
 

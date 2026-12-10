@@ -1,0 +1,10 @@
+# Garante quebras de linha corretas para scripts Windows (.bat) e Linux (.sh) ao baixar ZIP
+*.bat text eol=crlf
+*.cs text eol=crlf
+*.sh text eol=lf
+*.py text eol=lf
+
+# Marca bibliotecas de terceiros como vendored para o GitHub exibir as linguagens reais do código do projeto (C#, Python, HTML, Batchfile)
+web_local/unity/** linguist-vendored
+model/handtalk.min.js linguist-vendored
+local_cache/vlibras_signs.txt linguist-generated

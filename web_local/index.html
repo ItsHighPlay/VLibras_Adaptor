@@ -283,7 +283,12 @@
       <span class="badge">Whisper Local INT8</span>
       <span class="badge">VLibras 3D Local</span>
     </h1>
-    <div id="engineStatus" class="badge">Carregando Avatar 3D VLibras...</div>
+    <div style="display:flex; align-items:center; gap:10px;">
+      <button type="button" id="btnOpenCodeModal" class="btn-secondary" style="padding:6px 12px; font-size:0.8rem;">
+        &lt;/&gt; Ver Código Usado
+      </button>
+      <div id="engineStatus" class="badge">Carregando Avatar 3D VLibras...</div>
+    </div>
   </header>
 
   <main>
@@ -1041,6 +1046,77 @@
       } finally {
         updateActionButtons();
       }
+    });
+
+    // Modal de transparência do código-fonte & comandos usados
+    const codeModal = document.createElement("div");
+    codeModal.style.cssText = "display:none;position:fixed;inset:0;background:rgba(2,6,23,0.82);z-index:9999;padding:24px;align-items:center;justify-content:center;";
+    codeModal.innerHTML = `
+      <div style="background:#111827;border:1px solid #334155;border-radius:12px;width:100%;max-width:960px;max-height:88vh;display:flex;flex-direction:column;padding:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap;">
+          <strong style="color:#38bdf8;">&lt;/&gt; Código-Fonte &amp; Comandos Usados no VLibras_Adaptor</strong>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="srcFileSelect" style="width:auto;min-width:270px;">
+              <option value="__commands__">Comandos Ativos (WebGL 3D + FFmpeg + VLC)</option>
+              <option value="util/libras_gloss.py">util/libras_gloss.py (Compilador 22.498 Sinais)</option>
+              <option value="util/video_exporter.py">util/video_exporter.py (Exportador MP4 / Chroma / VLC)</option>
+              <option value="util/subtitle_io.py">util/subtitle_io.py (Parser SRT + Whisper INT8)</option>
+              <option value="vlibras_adaptor.py">vlibras_adaptor.py (Servidor Local &amp; CLI)</option>
+              <option value="desktop_app/VLibrasAdaptor.cs">desktop_app/VLibrasAdaptor.cs (App Nativo Windows)</option>
+              <option value="INSTALAR_E_USAR_WINDOWS.bat">INSTALAR_E_USAR_WINDOWS.bat (Instalador 1-Clique)</option>
+            </select>
+            <button type="button" id="btnCopyModalCode" class="btn-secondary" style="padding:6px 12px;font-size:0.8rem;">Copiar</button>
+            <button type="button" id="btnCloseCodeModal" class="btn-secondary" style="padding:6px 12px;font-size:0.8rem;">Fechar</button>
+          </div>
+        </div>
+        <pre id="srcCodePre" style="margin:0;padding:14px;background:#0b1120;border:1px solid #334155;border-radius:8px;overflow:auto;flex:1;font-size:0.79rem;color:#e2e8f0;line-height:1.45;"></pre>
+      </div>
+    `;
+    document.body.appendChild(codeModal);
+
+    function buildActiveCommandsText() {
+      const sampleGloss = state.cues[0]?.gloss || "OLÁ BEM_VINDO JANELA LIBRAS";
+      return [
+        "# 1. Ponte JavaScript -> Motor 3D Oficial VLibras (Unity WebGL Local com preserveDrawingBuffer=true)",
+        `unityWindow.postMessage({ type: "unity", object: "PlayerManager", method: "setBaseUrl", params: "${window.location.origin}/api/bundles/" }, "*");`,
+        `unityWindow.postMessage({ type: "unity", object: "PlayerManager", method: "Change", params: "${el.avatarSelect.value}" }, "*");`,
+        `unityWindow.postMessage({ type: "unity", object: "PlayerManager", method: "playNow", params: "${sampleGloss}" }, "*");`,
+        "",
+        "# 2. Captura em tempo real do Canvas 3D -> Codificação FFmpeg H.264 (yuv420p universal)",
+        `ffmpeg -y -i raw_vlibras_capture.webm -vf "fps=${el.recFps.value},scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -an -movflags +faststart janela_libras.mp4`,
+        "",
+        "# 3. Sincronização direta no VLC Media Player sem recodificar o vídeo principal",
+        `vlc "seu_video.mp4" --input-slave="janela_libras.mp4" --sub-file="legenda.srt"`,
+      ].join("\\n");
+    }
+
+    async function refreshCodeModal() {
+      const pre = document.getElementById("srcCodePre");
+      const sel = document.getElementById("srcFileSelect").value;
+      if (sel === "__commands__") {
+        pre.textContent = buildActiveCommandsText();
+        return;
+      }
+      pre.textContent = "Carregando arquivo " + sel + "...";
+      try {
+        const r = await fetch("/api/source-code?file=" + encodeURIComponent(sel));
+        const d = await r.json();
+        pre.textContent = r.ok ? d.code : ("Erro: " + (d.detail || r.status));
+      } catch (e) {
+        pre.textContent = "Erro ao carregar código: " + e.message;
+      }
+    }
+
+    document.getElementById("btnOpenCodeModal").addEventListener("click", () => {
+      codeModal.style.display = "flex";
+      refreshCodeModal();
+    });
+    document.getElementById("btnCloseCodeModal").addEventListener("click", () => {
+      codeModal.style.display = "none";
+    });
+    document.getElementById("srcFileSelect").addEventListener("change", refreshCodeModal);
+    document.getElementById("btnCopyModalCode").addEventListener("click", () => {
+      navigator.clipboard?.writeText(document.getElementById("srcCodePre").textContent || "");
     });
   </script>
 </body>

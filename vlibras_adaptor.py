@@ -128,6 +128,29 @@ def health_check() -> Dict[str, Any]:
     }
 
 
+_SOURCE_FILES_MAP: Dict[str, Path] = {
+    "vlibras_adaptor.py": BASE_DIR / "vlibras_adaptor.py",
+    "util/libras_gloss.py": BASE_DIR / "util" / "libras_gloss.py",
+    "util/subtitle_io.py": BASE_DIR / "util" / "subtitle_io.py",
+    "util/video_exporter.py": BASE_DIR / "util" / "video_exporter.py",
+    "desktop_app/VLibrasAdaptor.cs": BASE_DIR / "desktop_app" / "VLibrasAdaptor.cs",
+    "desktop_app/studio_recorder.html": BASE_DIR / "desktop_app" / "studio_recorder.html",
+    "INSTALAR_E_USAR_WINDOWS.bat": BASE_DIR / "INSTALAR_E_USAR_WINDOWS.bat",
+}
+
+
+@app.get("/api/source-code")
+def api_get_source_code(file: str = "util/libras_gloss.py") -> Dict[str, Any]:
+    target = _SOURCE_FILES_MAP.get(file)
+    if target is None or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Arquivo de código não listado: {file}")
+    return {
+        "file": file,
+        "available": list(_SOURCE_FILES_MAP.keys()),
+        "code": target.read_text(encoding="utf-8", errors="replace"),
+    }
+
+
 @app.post("/api/translate-gloss")
 def api_translate_gloss(req: GlossRequest) -> Dict[str, str]:
     compiler = get_gloss_compiler()
