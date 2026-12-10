@@ -14,7 +14,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace LanCapLibrasApp
+namespace VLibrasAdaptorApp
 {
     public class SubtitleCueItem
     {
@@ -632,7 +632,7 @@ namespace LanCapLibrasApp
 
         private void BuildUi()
         {
-            this.Text = string.Format("LanCap Local — Conversor SRT & Vídeo para Janela de Libras (.MP4) [{0} sinais VLibras]", _glossEngine.SignCount);
+            this.Text = string.Format("VLibras_Adaptor — Conversor Local SRT & Vídeo para Janela de Libras (.MP4) [{0} sinais VLibras]", _glossEngine.SignCount);
             this.Size = new Size(1060, 760);
             this.MinimumSize = new Size(940, 680);
             this.StartPosition = FormStartPosition.CenterScreen;
@@ -683,7 +683,7 @@ namespace LanCapLibrasApp
 
             Label lOut = CreateMutedLabel("Salvar vídeos gerados em:", 14, 112, 175);
             _txtOutputDir = CreateInputBox(192, 109, 689);
-            _txtOutputDir.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "LanCap_Libras");
+            _txtOutputDir.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "VLibras_Adaptor");
             Button btnPickOut = CreateStyledButton("📁 Pasta...", 888, 107, 122, 29, InputDark, TextPrimary);
             btnPickOut.Click += delegate { PickOutputFolder(); };
             card1.Controls.AddRange(new Control[] { lOut, _txtOutputDir, btnPickOut });
@@ -1179,7 +1179,7 @@ namespace LanCapLibrasApp
 
             string outFolder = _txtOutputDir.Text.Trim();
             if (string.IsNullOrEmpty(outFolder))
-                outFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "LanCap_Libras");
+                outFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "VLibras_Adaptor");
             Directory.CreateDirectory(outFolder);
 
             string baseName = "legenda";
@@ -1327,7 +1327,7 @@ namespace LanCapLibrasApp
             {
                 if (File.Exists(browsers[i]))
                 {
-                    string userDir = Path.Combine(Path.GetTempPath(), "LanCap3DWebProfile");
+                    string userDir = Path.Combine(Path.GetTempPath(), "VLibrasAdaptor3DProfile");
                     string args = string.Format("--app=\"{0}\" --window-size=560,670 --user-data-dir=\"{1}\" --no-first-run --disable-extensions", url, userDir);
                     Process.Start(browsers[i], args);
                     return;
@@ -1576,7 +1576,7 @@ namespace LanCapLibrasApp
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(urls[i]);
                     req.Timeout = 6000;
                     req.ReadWriteTimeout = 6000;
-                    req.UserAgent = "LanCapLibrasLocal/2.0";
+                    req.UserAgent = "VLibras_Adaptor/2.0";
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (Stream st = resp.GetResponseStream())
                     using (MemoryStream ms = new MemoryStream())
