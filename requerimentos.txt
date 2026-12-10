@@ -1,0 +1,12 @@
+google-cloud-speech>=2.0.0
+google-api-python-client>=2.0.0
+requests>=2.3.0
+pysrt>=1.0.1
+progressbar2>=3.34.3
+six>=1.11.0
+audioop-lts>=0.2.1; python_version >= "3.13"
+faster-whisper>=1.1.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.12
+

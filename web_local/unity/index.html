@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-br">
+  <head>
+    <meta charset="utf-8" />
+    <title>Unity WebGL Player | Vlibras</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      #gameContainer {
+        width: 100vw;
+        height: 100vh;
+        background-color: transparent !important;
+      }
+      canvas {
+        width: 100% !important;
+        height: 100% !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="gameContainer"></div>
+
+    <script>
+      (function () {
+        const origGetContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+          if (type === "webgl" || type === "experimental-webgl" || type === "webgl2") {
+            attrs = Object.assign({}, attrs || {}, {
+              preserveDrawingBuffer: true,
+              alpha: true,
+              antialias: true
+            });
+          }
+          return origGetContext.call(this, type, attrs);
+        };
+      })();
+    </script>
+    <script src="unity-loader.js"></script>
+    <script src="index.js"></script>
+  </body>
+</html>

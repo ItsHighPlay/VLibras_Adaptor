@@ -1,0 +1,25 @@
+# Credenciais privadas (nunca versionar)
+autenticacao.json
+credenciais.json
+
+# Ambientes virtuais e caches Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Modelos pesados baixados sob demanda e saídas de vídeo locais
+local_cache/whisper_models/
+local_cache/bundles/*.unityfs
+output_local/
+video/
+dist/
+*.webm
+_temp*
+
+# IDEs e SO
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
